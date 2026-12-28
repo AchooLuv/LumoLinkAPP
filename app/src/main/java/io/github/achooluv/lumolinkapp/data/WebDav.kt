@@ -36,6 +36,8 @@ object CredentialsHelper {
 }
 
 data class LoadedImage(val bitmap: Bitmap, val width: Int, val height: Int)
+internal data class DavListing(val entries: List<DavEntry>, val library: LibrarySettings? = null,
+                               val supportsRegistration: Boolean = false)
 
 data class DavEntry(val name: String, val url: String, val directory: Boolean, val size: Long, val contentType: String,
                     val library: LibrarySettings? = null) {
@@ -46,8 +48,9 @@ data class DavEntry(val name: String, val url: String, val directory: Boolean, v
     val isMedia get() = isVideo || isAudio
 
     private companion object {
-        val imageExtensions = setOf("jpg", "jpeg", "png", "gif", "webp", "bmp", "heic", "avif")
-        val videoExtensions = setOf("mp4", "mkv", "mov", "webm", "m4v", "avi", "ts", "m2ts")
+        val imageExtensions = setOf("jpg", "jpeg", "png", "gif", "webp", "bmp", "heic", "avif", "tif", "tiff",
+            "nef", "nrw", "cr2", "cr3", "arw", "raf", "dng", "orf", "rw2")
+        val videoExtensions = setOf("mp4", "mkv", "mov", "webm", "m4v", "avi", "ts", "m2ts", "wmv", "flv", "mts", "3gp", "mpg", "mpeg")
         val audioExtensions = setOf("mp3", "m4a", "aac", "ogg", "opus", "flac", "wav", "weba")
     }
 }
@@ -61,11 +64,14 @@ class WebDav(private val http: OkHttpClient = OkHttpClient.Builder()
     private fun fileRequest(server: DavServer, entry: DavEntry) = Request.Builder().url(entry.url)
         .header("Authorization", CredentialsHelper.basic(server.username, server.password))
 
-    suspend fun list(server: DavServer, folder: String): List<DavEntry> {
+    suspend fun list(server: DavServer, folder: String): List<DavEntry> = listing(server, folder).entries
+
+    internal suspend fun listing(server: DavServer, folder: String): DavListing {
         val target = folder.toHttpUrl()
         val request = Request.Builder().url(target).method("PROPFIND", propfindBody)
             .header("Depth", "1")
-            .apply { if (folder == server.baseUrl) header("X-LumoLink-Library", "1") }
+            .header("X-LumoLink-Library", "1")
+            .header("X-LumoLink-Library-View", "1")
             .header("Authorization", CredentialsHelper.basic(server.username, server.password))
             .build()
         return http.newCall(request).awaitResponse { response, checkActive ->
@@ -75,7 +81,9 @@ class WebDav(private val http: OkHttpClient = OkHttpClient.Builder()
             }
             if (!response.isSuccessful) error("WebDAV 返回 HTTP ${response.code}")
             val body = response.body ?: error("服务器没有返回目录内容")
-            parseMultistatus(body.byteStream(), target, checkActive)
+            parseMultistatus(body.byteStream(), response.request.url, response.header("X-LumoLink-Library-View") == "1", checkActive)
+                .copy(supportsRegistration = response.header("X-LumoLink-Transfer-Registration") == "1" &&
+                    response.request.url.scheme == target.scheme && response.request.url.host == target.host && response.request.url.port == target.port)
         }
     }
 
@@ -146,7 +154,7 @@ class WebDav(private val http: OkHttpClient = OkHttpClient.Builder()
         }
     }
 
-    private fun parseMultistatus(xml: InputStream, current: HttpUrl, checkActive: () -> Unit): List<DavEntry> {
+    private fun parseMultistatus(xml: InputStream, current: HttpUrl, filtered: Boolean, checkActive: () -> Unit): DavListing {
         val parser = XmlPullParserFactory.newInstance().apply { isNamespaceAware = true }.newPullParser()
         parser.setInput(xml, null)
         var multistatus = false
@@ -157,6 +165,7 @@ class WebDav(private val http: OkHttpClient = OkHttpClient.Builder()
         var size = 0L
         var contentType = ""
         var library: LibrarySettings? = null
+        var currentLibrary: LibrarySettings? = null
         var capture = ""
         val currentPath = current.encodedPath.trimEnd('/')
         val childPrefix = "$currentPath/"
@@ -171,7 +180,7 @@ class WebDav(private val http: OkHttpClient = OkHttpClient.Builder()
                         val scope = parser.getAttributeValue(null, "scope")
                         val depth = parser.getAttributeValue(null, "max-depth")?.toIntOrNull()
                         if (scope == "image" || scope == "video") {
-                            library = LibrarySettings(scope, depth?.coerceIn(1, 10))
+                            library = LibrarySettings(scope, depth?.coerceIn(0, 10), filtered)
                         }
                     }
                 }
@@ -187,11 +196,14 @@ class WebDav(private val http: OkHttpClient = OkHttpClient.Builder()
                     if (name == "response") {
                         checkActive()
                         val resolved = current.resolve(href.trim())
-                        if (resolved != null && resolved != current && resolved.scheme == current.scheme &&
+                        if (resolved != null && resolved.scheme == current.scheme &&
                             resolved.host == current.host && resolved.port == current.port &&
                             resolved.username.isEmpty() && resolved.password.isEmpty() &&
-                            resolved.encodedPath.startsWith(childPrefix) &&
-                            resolved.encodedPath.trimEnd('/') != currentPath) {
+                            (resolved.encodedPath.trimEnd('/') == currentPath || resolved.encodedPath.startsWith(childPrefix))) {
+                            if (resolved.encodedPath.trimEnd('/') == currentPath) {
+                                currentLibrary = library
+                                continue
+                            }
                             val entryName = displayName.trim().ifEmpty {
                                 resolved.pathSegments.lastOrNull { it.isNotEmpty() }.orEmpty().ifEmpty { "未命名" }
                             }
@@ -204,7 +216,8 @@ class WebDav(private val http: OkHttpClient = OkHttpClient.Builder()
             }
         }
         check(multistatus) { "此地址未返回 WebDAV 目录，请检查服务器地址" }
-        return results.distinctBy { it.url }.sortedWith(compareBy<DavEntry> { !it.directory }.thenBy { it.name.lowercase() })
+        return DavListing(results.distinctBy { it.url }
+            .sortedWith(compareBy<DavEntry> { !it.directory }.thenBy { it.name.lowercase() }), currentLibrary)
     }
 }
 
@@ -225,7 +238,7 @@ private fun InputStream.copyTo(output: OutputStream, checkActive: () -> Unit) {
     }
 }
 
-private suspend fun <T> Call.awaitResponse(read: (Response, () -> Unit) -> T): T =
+internal suspend fun <T> Call.awaitResponse(read: (Response, () -> Unit) -> T): T =
     suspendCancellableCoroutine { result ->
         result.invokeOnCancellation { cancel() }
         fun checkActive() {

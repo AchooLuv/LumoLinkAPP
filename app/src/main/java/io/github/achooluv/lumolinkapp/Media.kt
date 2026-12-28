@@ -103,7 +103,7 @@ internal fun Library(server: DavServer, entries: List<DavEntry>, pictures: Boole
 }
 
 @Composable
-internal fun VideoCover(server: DavServer, item: DavEntry, previews: PreviewCache, onFrame: (Bitmap) -> Unit = {}) {
+internal fun VideoCover(server: DavServer, item: DavEntry, previews: PreviewCache, onFrame: ((Bitmap) -> Unit)? = null) {
     val key = previewKey(server, item)
     val cover by key(key) {
         produceState(previews.frames.get(key)) {
@@ -113,7 +113,7 @@ internal fun VideoCover(server: DavServer, item: DavEntry, previews: PreviewCach
         }
     }
     cover?.let {
-        LaunchedEffect(it) { onFrame(it) }
+        if (onFrame != null) LaunchedEffect(it) { onFrame(it) }
         Image(remember(it) { it.asImageBitmap() }, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
     }
 }

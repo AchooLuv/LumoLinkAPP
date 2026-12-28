@@ -5,7 +5,11 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
 // Only LumoLink mounts carry these properties. Standard DAV roots can contain both media types.
-data class LibrarySettings(val scope: String, val maxDepth: Int?)
+data class LibrarySettings(val scope: String, val maxDepth: Int?, val serverFiltered: Boolean = false)
+
+internal fun matchesLibrary(entry: DavEntry, scope: String): Boolean = if (entry.directory) {
+    entry.library?.scope?.let { it == scope } ?: true
+} else if (scope == "image") entry.isImage else entry.isVideo
 data class MediaFolder(val url: String, val name: String, val items: List<DavEntry>)
 data class MediaLibrary(val all: List<DavEntry> = emptyList(), val folders: List<MediaFolder> = emptyList()) {
     fun folder(url: String?) = folders.firstOrNull { it.url == url }
@@ -57,10 +61,12 @@ private data class Directory(val root: DavEntry, val url: String, val depth: Int
 internal suspend fun scanLibrary(
     top: List<DavEntry>,
     list: suspend (String) -> List<DavEntry>,
+    mountedRoot: DavEntry? = null,
     publish: suspend (MediaLibrary, MediaLibrary) -> Unit,
 ): Int {
-    val images = Index(top, "image")
-    val videos = Index(top, "video")
+    val mounts = if (mountedRoot == null) top else listOf(mountedRoot)
+    val images = Index(mounts, "image")
+    val videos = Index(mounts, "video")
     val queue = ArrayDeque<Directory>()
     val visited = mutableSetOf<String>()
     var skipped = 0
@@ -73,9 +79,9 @@ internal suspend fun scanLibrary(
             when {
                 entry.directory -> {
                     val depth = if (parent == null) 0 else parent.depth + 1
-                    // maxDepth counts directories below the mounted folder.
-                    // A depth-1 library includes files directly in its mount.
-                    if (settings?.maxDepth == null || depth < settings.maxDepth) {
+                    // Version 1 advertised depth but didn't apply Windows' directory counting.
+                    // Filtered listings already enforce it on the server.
+                    if (settings?.serverFiltered == true || settings?.maxDepth == null || depth <= settings.maxDepth) {
                         queue.add(Directory(root ?: entry, entry.url, depth))
                     }
                 }
@@ -84,7 +90,7 @@ internal suspend fun scanLibrary(
             }
         }
     }
-    collect(top, null)
+    collect(top, mountedRoot?.let { Directory(it, it.url, 0) })
     var lastUpdate = System.nanoTime()
     if (queue.isNotEmpty()) {
         publish(images.snapshot(), videos.snapshot())
@@ -93,14 +99,16 @@ internal suspend fun scanLibrary(
     while (queue.isNotEmpty()) {
         currentCoroutineContext().ensureActive()
         val directory = queue.removeFirst()
-        try {
-            collect(list(directory.url), directory)
+        val entries = try {
+            list(directory.url)
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
             currentCoroutineContext().ensureActive()
-            if (++skipped >= 5) break
+            skipped++
+            continue
         }
+        collect(entries, directory)
         val now = System.nanoTime()
         if (changed && now - lastUpdate >= 400_000_000L && queue.isNotEmpty()) {
             publish(images.snapshot(), videos.snapshot())

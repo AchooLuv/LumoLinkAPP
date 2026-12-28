@@ -46,7 +46,7 @@ import io.github.achooluv.lumolinkapp.data.fitPreview
 import kotlinx.coroutines.*
 import okhttp3.HttpUrl.Companion.toHttpUrl
 
-private fun readCode(context: Context, uri: Uri): String {
+internal fun readCode(context: Context, uri: Uri): String {
     val bitmap = ImageDecoder.decodeBitmap(ImageDecoder.createSource(context.contentResolver, uri)) { decoder, info, _ ->
         decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
         val (width, height) = fitPreview(info.size.width, info.size.height, maxEdge = 1600)
@@ -65,7 +65,8 @@ private fun readCode(context: Context, uri: Uri): String {
 }
 
 @Composable
-private fun CameraScan(onCode: (String) -> Unit, album: () -> Unit, cancel: () -> Unit) {
+internal fun CameraScan(onCode: (String) -> Unit, album: () -> Unit, cancel: () -> Unit,
+                        title: String = "扫码登录", hint: String = "请对准电脑端共享页面的二维码") {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val view = remember { BarcodeView(context).apply {
@@ -86,8 +87,8 @@ private fun CameraScan(onCode: (String) -> Unit, album: () -> Unit, cancel: () -
         verticalArrangement = Arrangement.spacedBy(18.dp, Alignment.CenterVertically),
         horizontalAlignment = Alignment.CenterHorizontally) {
         Mark(60)
-        Text("扫码登录", fontWeight = FontWeight.SemiBold, color = p.text, fontSize = 24.sp)
-        Text("请对准电脑端共享页面的二维码", color = p.muted)
+        Text(title, fontWeight = FontWeight.SemiBold, color = p.text, fontSize = 24.sp)
+        Text(hint, color = p.muted)
         val shape = RoundedCornerShape(22.dp)
         AndroidView({ view }, Modifier.widthIn(max = 360.dp).fillMaxWidth().aspectRatio(1f)
             .clip(shape).border(2.dp, p.cyan, shape))

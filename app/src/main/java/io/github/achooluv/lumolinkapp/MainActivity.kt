@@ -47,11 +47,15 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.ui.semantics.Role
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.Lifecycle
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 
 class MainActivity : ComponentActivity() {
     private val model: AppViewModel by viewModels()
+    private val transfers by lazy { TransferController.get(this) }
+    private var showTransfers by mutableStateOf(false)
+    private var shared by mutableStateOf<SharedTransfer?>(null)
     private var pipActive by mutableStateOf(false)
     private var pipTransitioning by mutableStateOf(false)
     private var pipParams: PipParams? = null
@@ -69,11 +73,14 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         model.playback.setVisible(true)
+        val state = model.state.value
+        bindTransfers(state.active, state.transferRegistration)
     }
 
     override fun onStop() {
         // A visible PiP Activity stays started. Once its window is gone, pause as usual.
         model.playback.setVisible(false)
+        transfers.bind(null)
         super.onStop()
     }
 
@@ -131,8 +138,13 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
         super.onCreate(savedInstanceState)
+        showTransfers = savedInstanceState?.getBoolean("showTransfers") ?: false
+        if (savedInstanceState == null || savedInstanceState.getBoolean("pendingShare")) handleShare(intent)
         setContent {
             val s by model.state.collectAsStateWithLifecycle()
+            LaunchedEffect(s.active, s.transferRegistration) {
+                if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) bindTransfers(s.active, s.transferRegistration)
+            }
             LaunchedEffect(s.light) {
                 val style = if (s.light) SystemBarStyle.light(0, 0) else SystemBarStyle.dark(0)
                 enableEdgeToEdge(style, style)
@@ -144,10 +156,53 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
-            LumoTheme(s.light, edgeToEdgeContent = s.media?.isImage == false) {
-                if (s.active == null) Login(s, model)
-                else key(s.active?.id) { Home(s, model, pipActive || pipTransitioning) }
+            LumoTheme(s.light, edgeToEdgeContent = !showTransfers && s.media?.isImage == false) {
+                val server = s.active
+                if (server == null) Login(s, model)
+                else key(server.id) {
+                    val pager = rememberPagerState { pages.size }
+                    if (showTransfers && !pipActive && !pipTransitioning) {
+                        TransferScreen(server, transfers, shared, { shared = null },
+                            { shared = null; showTransfers = false }, { enabled -> setBackgroundReceive(server, enabled) })
+                    } else Home(s, model, pager, pipActive || pipTransitioning) { showTransfers = true }
+                }
             }
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean("showTransfers", showTransfers)
+        outState.putBoolean("pendingShare", shared != null)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleShare(intent)
+    }
+
+    private fun handleShare(intent: Intent) {
+        if (intent.action == TransferNotifications.OPEN_TRANSFERS) showTransfers = true
+        SharedTransfer.fromIntent(intent)?.let {
+            shared = it
+            showTransfers = true
+        }
+    }
+
+    private fun bindTransfers(server: DavServer?, registration: Boolean?) {
+        transfers.bind(server, registration)
+        if (server != null && transfers.wantsBackground(server.id)) setBackgroundReceive(server, true)
+        else stopService(Intent(this, TransferService::class.java))
+    }
+
+    private fun setBackgroundReceive(server: DavServer, enabled: Boolean) {
+        transfers.setBackground(server.id, enabled)
+        val service = Intent(this, TransferService::class.java).putExtra(TransferService.PROFILE, server.id)
+        if (!enabled) stopService(service)
+        else try { startForegroundService(service) } catch (_: IllegalStateException) {
+            transfers.setBackground(server.id, false)
+            Toast.makeText(this, "无法启动后台接收，请在流光打开时重试", Toast.LENGTH_LONG).show()
         }
     }
 }
@@ -156,8 +211,7 @@ private val pages = listOf("图片" to Icons.Outlined.PhotoLibrary, "视频" to 
     "设置" to Icons.Outlined.Settings)
 
 @Composable
-private fun Home(s: AppState, model: AppViewModel, inPictureInPicture: Boolean) {
-    val pager = rememberPagerState { pages.size }
+private fun Home(s: AppState, model: AppViewModel, pager: PagerState, inPictureInPicture: Boolean, openTransfers: () -> Unit) {
     val scope = rememberCoroutineScope()
     val server = s.active ?: return
     val imageGrid = key(s.imageRoot) { rememberLazyStaggeredGridState() }
@@ -184,7 +238,7 @@ private fun Home(s: AppState, model: AppViewModel, inPictureInPicture: Boolean) 
                 if (page == 2) {
                     AccountHeader(s, model)
                     s.message?.let { Text(it, color = p.dangerText, fontSize = 13.sp) }
-                    Settings(s, model)
+                    Settings(s, model, openTransfers)
                 } else {
                     val pictures = page == 0
                     val library = if (pictures) s.images else s.videos
@@ -192,7 +246,7 @@ private fun Home(s: AppState, model: AppViewModel, inPictureInPicture: Boolean) 
                     val folder = library.folder(root)
                     val busy = s.scanning || s.connecting
                     FolderHeader(library, folder, busy, onSelect = { model.filterRoot(pictures, it) },
-                        onBrowse = { model.browse() }, onRefresh = { model.connect(server) })
+                        onBrowse = { model.browse(scope = if (pictures) "image" else "video") }, onRefresh = { model.connect(server) })
                     s.message?.let { Text(it, color = p.dangerText, fontSize = 13.sp) }
                     val entries = if (root == null) library.all else folder?.items.orEmpty()
                     Library(server, entries, pictures, busy, if (pictures) imageGrid else videoGrid, model.previews) {
@@ -238,10 +292,11 @@ private fun BottomNavBar(pager: PagerState, onSelect: (Int) -> Unit,
 }
 
 @Composable
-private fun Settings(s: AppState, model: AppViewModel) {
+private fun Settings(s: AppState, model: AppViewModel, openTransfers: () -> Unit) {
     var remove by remember { mutableStateOf<DavServer?>(null) }
     val server = s.active ?: return
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        TransferEntry(openTransfers)
         Panel {
             Section(Icons.Outlined.Palette, "主题")
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {

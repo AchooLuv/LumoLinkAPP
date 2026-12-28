@@ -18,8 +18,8 @@ android {
         applicationId = "io.github.achooluv.lumolinkapp"
         minSdk = 29
         targetSdk = 35
-        versionCode = 8
-        versionName = "0.1.2"
+        versionCode = 9
+        versionName = "0.2.0"
         ndk { abiFilters += providers.gradleProperty("targetAbis").orNull?.split(',') ?: listOf("arm64-v8a") }
     }
 

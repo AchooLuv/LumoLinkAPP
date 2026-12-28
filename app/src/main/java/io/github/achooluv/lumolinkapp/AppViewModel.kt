@@ -21,6 +21,7 @@ data class AppState(
     val active: DavServer? = null,
     val light: Boolean = false,
     val connecting: Boolean = false,
+    val transferRegistration: Boolean? = null,
     val formError: String? = null,
     val formOpen: Boolean = false,
     val editing: DavServer? = null,
@@ -33,6 +34,7 @@ data class AppState(
     val folders: List<DavEntry> = emptyList(),
     val entries: List<DavEntry> = emptyList(),
     val browsing: Boolean = false,
+    val browseScope: String? = null,
     val loading: Boolean = false,
     val media: DavEntry? = null,
     val imagePreviews: Map<String, LoadedImage> = emptyMap(),
@@ -109,7 +111,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         current = current.copy(connecting = true, formError = null, message = null)
         connection = viewModelScope.launch {
             try {
-                val root = dav.list(server, server.baseUrl)
+                val root = dav.listing(server, server.baseUrl)
                 if (save) withContext(Dispatchers.IO) { store.save(server) }
                 store.setLastUsed(server.id)
                 scanner?.cancel()
@@ -118,13 +120,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 download?.cancel()
                 imageDeletion?.cancel()
                 playback.close()
-                if (current.active != server) previews.clear()
+                val sameServer = current.active == server
+                if (!sameServer) previews.clear()
                 deletedImages.clear()
                 val profiles = current.servers.filterNot { it.id == server.id } + server
-                current = if (current.active == server) {
-                    AppState(profiles, server, current.light, scanning = true, autoPictureInPicture = current.autoPictureInPicture,
-                        imageRoot = current.imageRoot, videoRoot = current.videoRoot)
-                } else AppState(profiles, server, current.light, scanning = true, autoPictureInPicture = current.autoPictureInPicture)
+                current = AppState(profiles, server, current.light, transferRegistration = root.supportsRegistration,
+                    scanning = true, autoPictureInPicture = current.autoPictureInPicture,
+                    imageRoot = current.imageRoot.takeIf { sameServer }, videoRoot = current.videoRoot.takeIf { sameServer })
                 scanner = viewModelScope.launch { scan(server, root) }
             } catch (e: CancellationException) {
                 throw e
@@ -137,19 +139,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private suspend fun scan(server: DavServer, root: List<DavEntry>) {
+    private suspend fun scan(server: DavServer, root: DavListing) {
+        val mount = root.library?.let { DavEntry(server.name, server.baseUrl, true, 0, "", it) }
         val skipped = withContext(Dispatchers.Default) {
-            scanLibrary(root, { dav.list(server, it) }) { images, videos ->
+            scanLibrary(root.entries, { dav.list(server, it) }, mount) { images, videos ->
                 withContext(Dispatchers.Main.immediate) {
                     current = current.copy(images = images.excluding(deletedImages), videos = videos)
                 }
             }
         }
-        val warning = when {
-            skipped >= 5 -> "部分目录读取失败，已暂停扫描，请重新连接"
-            skipped > 0 -> "有 "+skipped+" 个目录无法读取"
-            else -> current.message
-        }
+        val warning = if (skipped > 0) "有 $skipped 个目录无法读取" else current.message
         current = current.copy(scanning = false, message = warning,
             imageRoot = current.images.folder(current.imageRoot)?.url,
             videoRoot = current.videos.folder(current.videoRoot)?.url)
@@ -191,13 +190,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         current = current.copy(light = light)
     }
 
-    fun browse(path: List<DavEntry> = emptyList()) {
+    fun browse(path: List<DavEntry> = emptyList(), scope: String? = current.browseScope) {
         val server = current.active ?: return
         reader?.cancel()
-        current = current.copy(loading = true, message = null, browsing = true, folders = path, entries = emptyList())
+        current = current.copy(loading = true, message = null, browsing = true, browseScope = scope, folders = path, entries = emptyList())
         reader = viewModelScope.launch {
             try {
-                val entries = dav.list(server, path.lastOrNull()?.url ?: server.baseUrl)
+                val listing = dav.listing(server, path.lastOrNull()?.url ?: server.baseUrl)
+                val root = path.firstOrNull()?.library ?: listing.library
+                val entries = listing.entries.filter { entry ->
+                    (scope == null || ((root == null || root.scope == scope) && matchesLibrary(entry, scope))) &&
+                        (!entry.directory || root?.serverFiltered == true || root?.maxDepth?.let { path.size <= it } != false)
+                }
                 current = current.copy(entries = entries, loading = false)
             } catch (e: Exception) {
                 ensureActive()
@@ -335,7 +339,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         when {
             current.media != null -> closeMedia()
             current.folders.isNotEmpty() -> browse(current.folders.dropLast(1))
-            else -> current = current.copy(browsing = false, entries = emptyList(), message = null, loading = false)
+            else -> current = current.copy(browsing = false, browseScope = null, entries = emptyList(), message = null, loading = false)
         }
     }
 

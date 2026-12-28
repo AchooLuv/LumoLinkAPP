@@ -36,9 +36,42 @@ class ServerStore(context: Context) {
     fun lastUsedId(): String? = prefs.getString("last_used_server", null)
     fun setLastUsed(id: String?) { prefs.edit().putString("last_used_server", id).apply() }
 
+    internal fun saveTransferToken(server: DavServer, token: String?) {
+        val key = "transfer_" + server.id
+        val editor = prefs.edit()
+        if (token == null) editor.remove(key) else {
+            val secret = Base64.encodeToString(encrypt(token.toByteArray()), Base64.NO_WRAP)
+            editor.putString(key, JSONObject().put("url", server.baseUrl).put("user", server.username).put("secret", secret).toString())
+        }
+        check(editor.commit()) { "无法保存配对信息" }
+    }
+
+    internal fun transferToken(server: DavServer): String? = runCatching {
+        val record = JSONObject(prefs.getString("transfer_" + server.id, null) ?: return null)
+        if (record.getString("url") != server.baseUrl) return null
+        if (record.has("user") && record.getString("user") != server.username) return null
+        decrypt(Base64.decode(record.getString("secret"), Base64.NO_WRAP)).decodeToString()
+    }.getOrNull()
+
+    internal fun registrationToken(server: DavServer): String? = runCatching {
+        val record = JSONObject(prefs.getString("transfer_registration_" + server.id, null) ?: return null)
+        if (record.getString("url") != server.baseUrl || record.getString("user") != server.username) return null
+        decrypt(Base64.decode(record.getString("secret"), Base64.NO_WRAP)).decodeToString()
+    }.getOrNull()
+
+    internal fun saveRegistrationToken(server: DavServer, token: String?) {
+        val key = "transfer_registration_" + server.id
+        val editor = prefs.edit()
+        if (token == null) editor.remove(key) else editor.putString(key, JSONObject()
+            .put("url", server.baseUrl).put("user", server.username)
+            .put("secret", Base64.encodeToString(encrypt(token.toByteArray()), Base64.NO_WRAP)).toString())
+        check(editor.commit()) { "无法保存互传设备信息" }
+    }
+
     @Synchronized
     fun delete(id: String) {
         write(records().filterNot { it.optString("id") == id })
+        prefs.edit().remove("transfer_" + id).remove("transfer_registration_" + id).apply()
     }
 
     private fun records(): List<JSONObject> {

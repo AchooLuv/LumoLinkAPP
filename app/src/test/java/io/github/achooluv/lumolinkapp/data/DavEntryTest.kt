@@ -24,7 +24,8 @@ class DavEntryTest {
             LibrarySettings("video", 1))
         val photo = DavEntry("旅行.jpg", "https://example.test/旅行/旅行.jpg", false, 7, "image/jpeg")
         val nested = DavEntry("更深", "https://example.test/旅行/更深/", true, 0, "")
-        val tooDeep = DavEntry("超深.jpg", "https://example.test/旅行/更深/超深.jpg", false, 8, "image/jpeg")
+        val nestedPhoto = DavEntry("子目录.jpg", "https://example.test/旅行/更深/子目录.jpg", false, 8, "image/jpeg")
+        val tooDeep = DavEntry("超深", "https://example.test/旅行/更深/超深/", true, 0, "")
         val video = DavEntry("短片.mp4", "https://example.test/电影/短片.mp4", false, 10, "video/mp4")
         val crossImage = DavEntry("封面.jpg", "https://example.test/电影/封面.jpg", false, 11, "image/jpeg")
         val snapshots = mutableListOf<Pair<MediaLibrary, MediaLibrary>>()
@@ -32,15 +33,64 @@ class DavEntryTest {
             when (it) {
                 photos.url -> listOf(photo, nested)
                 videos.url -> listOf(video, crossImage)
-                nested.url -> listOf(tooDeep)
+                nested.url -> listOf(nestedPhoto, tooDeep)
+                tooDeep.url -> error("超出 Windows 扫描深度")
                 else -> emptyList()
             }
         }) { images, foundVideos -> snapshots += images to foundVideos }
         assertEquals(0, skipped)
         val (images, foundVideos) = snapshots.last()
-        assertEquals(listOf(photo.url), images.all.map { it.url })
+        assertEquals(listOf(photo.url, nestedPhoto.url), images.all.map { it.url })
         assertEquals(listOf(video.url), foundVideos.all.map { it.url })
         assertEquals(listOf(photos.url), images.folders.map { it.url })
         assertEquals(listOf(videos.url), foundVideos.folders.map { it.url })
+    }
+
+    @Test fun scanSeparatesTwoMountsOfTheSameMixedFolder() = kotlinx.coroutines.runBlocking {
+        val pictures = DavEntry("A", "https://example.test/A/", true, 0, "", LibrarySettings("image", 1))
+        val movies = pictures.copy(url = "https://example.test/A%20(2)/", library = LibrarySettings("video", 1))
+        suspend fun scan(mounts: List<DavEntry>): Pair<MediaLibrary, MediaLibrary> {
+            var result = MediaLibrary() to MediaLibrary()
+            scanLibrary(mounts, { url ->
+                listOf(DavEntry("photo.jpg", url + "photo.jpg", false, 1, "image/jpeg"),
+                    DavEntry("movie.mp4", url + "movie.mp4", false, 1, "video/mp4"))
+            }) { images, videos -> result = images to videos }
+            return result
+        }
+        val (imagesOnly, emptyVideos) = scan(listOf(pictures))
+        assertEquals(listOf("photo.jpg"), imagesOnly.all.map { it.name })
+        assertTrue(emptyVideos.all.isEmpty())
+        assertTrue(emptyVideos.folders.isEmpty())
+
+        val (images, videos) = scan(listOf(pictures, movies))
+        assertEquals(listOf(pictures.url + "photo.jpg"), images.all.map { it.url })
+        assertEquals(listOf(movies.url + "movie.mp4"), videos.all.map { it.url })
+        assertEquals(listOf("A"), images.folders.map { it.name })
+        assertEquals(listOf("A"), videos.folders.map { it.name })
+        assertFalse(matchesLibrary(pictures, "video"))
+        assertFalse(matchesLibrary(movies, "image"))
+    }
+
+    @Test fun scanUsesScopeWhenTheConnectionStartsInsideAMount() = kotlinx.coroutines.runBlocking {
+        val mount = DavEntry("A", "https://example.test/A/", true, 0, "", LibrarySettings("video", 0, true))
+        val video = DavEntry("clip.mp4", mount.url + "clip.mp4", false, 1, "video/mp4")
+        val image = DavEntry("cover.jpg", mount.url + "cover.jpg", false, 1, "image/jpeg")
+        scanLibrary(listOf(video, image), { error("No nested directories") }, mount) { images, videos ->
+            assertTrue(images.all.isEmpty())
+            assertEquals(listOf(video), videos.all)
+            assertEquals(listOf(mount.url), videos.folders.map { it.url })
+        }
+        Unit
+    }
+
+    @Test fun scanContinuesAfterFiveUnreadableFolders() = kotlinx.coroutines.runBlocking {
+        val folders = (1..6).map { DavEntry("Folder $it", "https://example.test/$it/", true, 0, "") }
+        val photo = DavEntry("photo.jpg", folders.last().url + "photo.jpg", false, 1, "image/jpeg")
+        val snapshots = mutableListOf<MediaLibrary>()
+        val skipped = scanLibrary(folders, { url ->
+            if (url == folders.last().url) listOf(photo) else throw java.io.IOException("Directory unavailable")
+        }) { images, _ -> snapshots += images }
+        assertEquals(5, skipped)
+        assertEquals(listOf(photo), snapshots.last().all)
     }
 }
