@@ -23,13 +23,8 @@ internal const val MAX_TRANSFER_BATCH = 1000
 internal data class TransferItem(
     val id: String, val profile: String, val batch: String, val kind: String, val name: String,
     val size: Long, val count: Int, val incoming: Boolean, val created: Long,
-    val saved: String? = null, val acknowledged: Boolean = false, val historyHidden: Boolean = false,
+    val saved: String? = null, val acknowledged: Boolean = false,
 ) {
-    fun toJson(): JSONObject = JSONObject().put("id", id).put("profile", profile).put("batch", batch)
-        .put("kind", kind).put("name", name).put("size", size).put("count", count)
-        .put("incoming", incoming).put("created", created).put("saved", saved).put("acknowledged", acknowledged)
-        .put("historyHidden", historyHidden)
-
     companion object {
         fun fromJson(json: JSONObject, profile: String? = null): TransferItem = with(json) {
             val id = getString("id")
@@ -42,7 +37,7 @@ internal data class TransferItem(
             require(count in 1..MAX_TRANSFER_BATCH && size >= 0)
             TransferItem(id, profile ?: getString("profile"), batch, kind, getString("name"), size, count,
                 profile != null || getBoolean("incoming"), getLong("created"),
-                optString("saved").ifEmpty { null }, optBoolean("acknowledged"), optBoolean("historyHidden"))
+                optString("saved").ifEmpty { null }, optBoolean("acknowledged"))
         }
     }
 }

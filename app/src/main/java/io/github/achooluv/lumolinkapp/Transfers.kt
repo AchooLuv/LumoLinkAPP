@@ -7,12 +7,12 @@ import android.app.PendingIntent
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.database.sqlite.SQLiteException
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.os.PowerManager
 import android.provider.MediaStore
-import android.webkit.MimeTypeMap
 import androidx.core.app.NotificationCompat
 import io.github.achooluv.lumolinkapp.data.*
 import kotlinx.coroutines.*
@@ -21,7 +21,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import org.json.JSONObject
 import java.io.File
 import java.io.IOException
 import java.util.UUID
@@ -44,7 +43,7 @@ internal data class TransferStatus(
 
 internal class TransferController private constructor(private val context: Context) {
     private val prefs = context.getSharedPreferences("file_transfer", Context.MODE_PRIVATE)
-    private val ledger = context.getSharedPreferences("file_transfer_records", Context.MODE_PRIVATE)
+    private val ledger = TransferLedger(context)
     private val store = ServerStore(context)
     private val api = TransferApi()
     private val jobs = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -97,18 +96,22 @@ internal class TransferController private constructor(private val context: Conte
             staging = stagingJob?.isActive == true)
         connection = jobs.launch {
             previous?.join()
-            synchronized(historyLock) { publishHistory(next.id) }
-            val saved = store.transferToken(next)
-            val automatic = registration == true || (saved != null && saved == store.registrationToken(next))
-            update(next.id) { it.copy(automatic = automatic) }
-            val token = saved ?: if (automatic && registrationBlocked(next)) {
-                update(next.id) { it.copy(problem = "互传已断开，可手动重新连接") }
-                null
-            } else if (registration == true) register(next) else null
-            update(next.id) { it.copy(paired = token != null) }
-            if (token != null) coroutineScope {
-                val sender = launch { sendLoop(next, token) }
-                try { receiveLoop(next, token) } finally { sender.cancel() }
+            try {
+                synchronized(historyLock) { publishHistory(next.id) }
+                val saved = store.transferToken(next)
+                val automatic = registration == true || (saved != null && saved == store.registrationToken(next))
+                update(next.id) { it.copy(automatic = automatic) }
+                val token = saved ?: if (automatic && registrationBlocked(next)) {
+                    update(next.id) { it.copy(problem = "互传已断开，可手动重新连接") }
+                    null
+                } else if (registration == true) register(next) else null
+                update(next.id) { it.copy(paired = token != null) }
+                if (token != null) coroutineScope {
+                    val sender = launch { sendLoop(next, token) }
+                    try { receiveLoop(next, token) } finally { sender.cancel() }
+                }
+            } catch (_: SQLiteException) {
+                update(next.id) { it.copy(paired = false, online = false, problem = "无法读取传输记录，请重新连接") }
             }
         }
     }
@@ -205,50 +208,24 @@ internal class TransferController private constructor(private val context: Conte
         mutable.update { if (it.profile == profile) change(it) else it }
     }
 
-    private fun key(item: TransferItem) = "${item.profile}/${if (item.incoming) "in" else "out"}/${item.id}"
-    // This controller owns all ledger writes. Access the parsed records under historyLock.
-    private val recordsByProfile by lazy {
-        ledger.all.values.mapNotNull { value ->
-            (value as? String)?.let { runCatching { TransferItem.fromJson(JSONObject(it)) }.getOrNull() }
-        }.groupBy { it.profile }.mapValuesTo(mutableMapOf()) { (_, records) ->
-            records.associateByTo(linkedMapOf(), ::key)
-        }
-    }
-
-    private fun history(profile: String): Collection<TransferItem> = recordsByProfile[profile]?.values.orEmpty()
-
-    private fun record(item: TransferItem) = recordsByProfile[item.profile]?.get(key(item))
-
-    private fun read(item: TransferItem) = synchronized(historyLock) { record(item) }
-
-    private fun writeRecords(profile: String, records: List<TransferItem>, failure: String) {
-        val index = recordsByProfile.getOrPut(profile) { linkedMapOf() }
-        val edit = ledger.edit()
-        records.forEach { edit.putString(key(it), it.toJson().toString()) }
-        check(edit.commit()) { failure }
-        records.forEach { index[key(it)] = it }
-    }
-
     private fun payload(id: String) = File(File(context.filesDir, "transfers"), id)
-    private fun save(item: TransferItem) = synchronized(historyLock) {
-        writeRecords(item.profile, listOf(item), "无法保存传输记录")
+    private fun acknowledge(item: TransferItem) = synchronized(historyLock) {
+        ledger.save(item.copy(acknowledged = true))
+        if (item.incoming) update(item.profile) { it.copy(received = it.received.filterNot { row -> row.id == item.id }) }
+        else payload(item.id).delete()
         publishHistory(item.profile)
     }
 
     suspend fun clearHistory(profile: String) = withContext(Dispatchers.IO) {
         synchronized(historyLock) {
-            // Acknowledged items still prevent duplicate downloads and count toward batch completion.
-            val finished = history(profile).filter { it.acknowledged && !it.historyHidden }
-            if (finished.isEmpty()) return@synchronized
-            writeRecords(profile, finished.map { it.copy(historyHidden = true) }, "无法清空传输记录")
+            ledger.clear(profile)
             publishHistory(profile)
         }
     }
 
     private fun publishHistory(profile: String) {
-        val (unfinished, finished) = history(profile).filterNot { it.historyHidden }.partition { !it.acknowledged }
-        val list = unfinished.sortedByDescending { it.created } + finished.sortedByDescending { it.created }.take(250)
-        update(profile) { it.copy(records = list, received = it.received.filterNot { record(it)?.acknowledged == true }) }
+        val records = ledger.visible(profile)
+        update(profile) { it.copy(records = records) }
     }
 
     @Synchronized fun stage(server: DavServer, uris: List<Uri>, text: String? = null) {
@@ -260,6 +237,7 @@ internal class TransferController private constructor(private val context: Conte
             val created = mutableListOf<File>()
             val batch = UUID.randomUUID().toString()
             val count = uris.size.coerceAtLeast(1)
+            var staged = false
             try {
                 val directory = File(context.filesDir, "transfers")
                 check(directory.mkdirs() || directory.isDirectory) { "无法创建传输目录" }
@@ -286,37 +264,36 @@ internal class TransferController private constructor(private val context: Conte
                         size, count, false, System.currentTimeMillis())
                 }
                 synchronized(historyLock) {
-                    writeRecords(server.id, items, "无法保存发送队列")
+                    ledger.stage(items)
+                    staged = true
+                    outgoing.trySend(Unit)
                     publishHistory(server.id)
                 }
-                outgoing.trySend(Unit)
             } catch (e: Exception) {
-                created.forEach(File::delete)
-                update(server.id) { it.copy(problem = e.message ?: "无法加入发送队列") }
+                if (!staged) created.forEach(File::delete)
+                if (e is CancellationException) throw e
+                val message = if (staged) "已加入发送队列，暂时无法读取传输记录" else e.message ?: "无法加入发送队列"
+                update(server.id) { it.copy(problem = message) }
             } finally { update(server.id) { it.copy(staging = false) } }
         }
     }
 
-    fun retry() { reconnect() }
-
     fun cancelBatch(item: TransferItem) {
         jobs.launch {
             sendLock.withLock {
-                val removed = synchronized(historyLock) {
-                    val index = recordsByProfile[item.profile] ?: return@synchronized emptyList()
-                    val pending = index.values.filter { !it.incoming && !it.acknowledged && it.batch == item.batch }
-                    if (pending.isEmpty()) return@synchronized pending
-                    val edit = ledger.edit()
-                    pending.forEach { edit.remove(key(it)) }
-                    if (!edit.commit()) {
-                        update(item.profile) { it.copy(problem = "无法取消这批发送") }
-                        return@synchronized emptyList()
+                val removed = try {
+                    synchronized(historyLock) {
+                        val pending = ledger.cancelBatch(item)
+                        val ids = pending.mapTo(hashSetOf()) { it.id }
+                        update(item.profile) { status ->
+                            status.copy(errors = status.errors - ids,
+                                records = status.records.filterNot { it.id in ids && !it.incoming })
+                        }
+                        pending
                     }
-                    pending.forEach { index.remove(key(it)) }
-                    val ids = pending.map { it.id }.toSet()
-                    update(item.profile) { it.copy(errors = it.errors - ids) }
-                    publishHistory(item.profile)
-                    pending
+                } catch (_: SQLiteException) {
+                    update(item.profile) { it.copy(problem = "无法取消这批发送") }
+                    return@withLock
                 }
                 removed.forEach { payload(it.id).delete() }
             }
@@ -342,21 +319,18 @@ internal class TransferController private constructor(private val context: Conte
     private suspend fun sendLoop(server: DavServer, token: String) {
         var backoff = 1000L
         while (currentCoroutineContext().isActive) {
-            val next = synchronized(historyLock) {
-                history(server.id).asSequence().filter { !it.incoming && !it.acknowledged }.minByOrNull { it.created }
-            }
+            val next = ledger.next(server.id)
             if (next == null) {
                 outgoing.receive()
                 continue
             }
             try {
                 sendLock.withLock {
-                    if (read(next)?.acknowledged == false) {
+                    if (ledger.read(next)?.acknowledged == false) {
                         active(next, true)
                         try {
                             api.send(server, token, next, payload(next.id)) { progress(next, it) }
-                            save(next.copy(acknowledged = true))
-                            payload(next.id).delete()
+                            acknowledge(next)
                             complete(next)
                         } finally { active(next, false) }
                     }
@@ -379,7 +353,7 @@ internal class TransferController private constructor(private val context: Conte
             try {
                 val items = api.pending(server, token, immediate = !state.value.online)
                 synchronized(historyLock) {
-                    val pending = items.filterNot { record(it)?.acknowledged == true }
+                    val pending = items.filterNot(ledger::isAcknowledged)
                     update(server.id) { it.copy(online = true, problem = null, received = pending) }
                 }
                 var attempted = false
@@ -388,11 +362,11 @@ internal class TransferController private constructor(private val context: Conte
                     attempted = true
                     active(item, true)
                     try {
-                        val stored = read(item) ?: withReceiveWakeLock { saveIncoming(server, token, item) }
+                        val stored = ledger.read(item) ?: withReceiveWakeLock { saveIncoming(server, token, item) }
                         api.ack(server, token, item.id)
                         if (!stored.acknowledged) {
-                            save(stored.copy(acknowledged = true))
-                            complete(item)
+                            acknowledge(stored)
+                            complete(stored)
                         }
                         retryAt.remove(item.id)
                     } catch (e: CancellationException) { throw e }
@@ -443,7 +417,7 @@ internal class TransferController private constructor(private val context: Conte
                     api.receive(server, token, item, stream) { progress(item, it) }
                     stream.fd.sync()
                 }
-                save(item)
+                ledger.save(item)
                 stored = true
                 return item
             } finally { if (!stored) path.delete() }
@@ -452,8 +426,7 @@ internal class TransferController private constructor(private val context: Conte
         val name = item.name.replace(Regex("[\\p{Cntrl}\\\\/:*?\"<>|]"), "_").trim(' ', '.').ifEmpty { "文件" }
         val values = ContentValues().apply {
             put(MediaStore.Downloads.DISPLAY_NAME, name)
-            put(MediaStore.Downloads.MIME_TYPE, MimeTypeMap.getSingleton()
-                .getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase()) ?: "application/octet-stream")
+            put(MediaStore.Downloads.MIME_TYPE, fileMime(name))
             put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/LumoLink")
             put(MediaStore.Downloads.IS_PENDING, 1)
         }
@@ -467,20 +440,14 @@ internal class TransferController private constructor(private val context: Conte
             }
             check(resolver.update(uri, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null) == 1) { "无法保存下载文件" }
             val result = item.copy(saved = uri.toString())
-            save(result)
+            ledger.save(result)
             stored = true
             return result
         } finally { if (!stored) resolver.delete(uri, null, null) }
     }
 
     private fun complete(item: TransferItem) {
-        synchronized(historyLock) {
-            val batch = history(item.profile).filter { it.batch == item.batch && it.incoming == item.incoming }
-            if (batch.size != item.count || batch.any { !it.acknowledged }) return
-        }
-        val direction = if (item.incoming) "接收完成" else "发送完成"
-        TransferNotifications.completed(context, item.batch.hashCode(), direction,
-            if (item.count == 1) item.name else "${item.count} 项已保存")
+        if (ledger.batchComplete(item)) TransferNotifications.completed(context, item)
     }
 
     companion object {
@@ -511,18 +478,29 @@ internal object TransferNotifications {
         val stop = PendingIntent.getService(context, SERVICE_ID,
             Intent(context, TransferService::class.java).setAction(TransferService.STOP), PendingIntent.FLAG_IMMUTABLE)
         return NotificationCompat.Builder(context, BACKGROUND).setSmallIcon(android.R.drawable.stat_sys_download)
-            .setContentTitle("流光 · 后台接收已开启").setContentText("等待已配对的电脑发送文件")
+            .setSubText("后台接收已开启").setContentText("等待已配对的电脑发送文件").setShowWhen(false)
             .setOngoing(true).setSilent(true).setContentIntent(open(context))
             .addAction(0, "关闭后台接收", stop).build()
     }
 
-    fun completed(context: Context, id: Int, title: String, body: String) {
+    fun completed(context: Context, item: TransferItem) {
         if (Build.VERSION.SDK_INT >= 33 && context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
             != android.content.pm.PackageManager.PERMISSION_GRANTED) return
         channels(context)
+        val id = item.batch.hashCode()
+        val title = if (item.incoming) "接收完成" else "发送完成"
+        val body = when {
+            item.count == 1 -> item.name
+            item.incoming -> "${item.count} 项已保存"
+            else -> "${item.count} 项已发送"
+        }
+        val target = item.saved?.takeIf { item.count == 1 }?.let {
+            PendingIntent.getActivity(context, id, OpenFileActivity.intent(context, Uri.parse(it), fileMime(item.name)),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        } ?: open(context)
         manager(context).notify(id, NotificationCompat.Builder(context, COMPLETED)
-            .setSmallIcon(android.R.drawable.stat_sys_download_done).setContentTitle("流光 · $title")
-            .setContentText(body).setAutoCancel(true).setContentIntent(open(context)).build())
+            .setSmallIcon(android.R.drawable.stat_sys_download_done).setContentTitle(title)
+            .setContentText(body).setAutoCancel(true).setContentIntent(target).build())
     }
 
     const val OPEN_TRANSFERS = "io.github.achooluv.lumolinkapp.OPEN_TRANSFERS"

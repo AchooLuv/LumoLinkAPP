@@ -15,3 +15,7 @@ fun normalizeAddress(value: String, scanned: Boolean = false): String? {
 
 fun matchingProfile(servers: List<DavServer>, address: String): DavServer? =
     servers.singleOrNull { it.baseUrl == address }
+
+internal fun profileForLogin(servers: List<DavServer>, editing: DavServer?, address: String, username: String): DavServer? =
+    editing?.takeIf { it.baseUrl == address && it.username == username }
+        ?: servers.firstOrNull { it.baseUrl == address && it.username == username }

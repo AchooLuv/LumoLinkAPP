@@ -54,7 +54,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val mutable = MutableStateFlow(AppState(connecting = true))
     val state = mutable.asStateFlow()
     internal val playback = PlaybackConnection(app)
-    internal val previews = PreviewCache()
+    internal val previews = PreviewCache(app)
     private var current: AppState
         get() = mutable.value
         set(value) { mutable.value = value }
@@ -102,8 +102,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             current = current.copy(formError = error)
             return
         }
-        val existing = current.editing ?: current.servers.find { it.baseUrl == url && it.username == username.trim() }
-        connect(DavServer(existing?.id ?: ServerStore.newId(), name.trim(), url, username.trim(), password), save = true)
+        val account = username.trim()
+        val existing = profileForLogin(current.servers, current.editing, url, account)
+        connect(DavServer(existing?.id ?: ServerStore.newId(), name.trim(), url, account, password), save = true)
     }
 
     fun connect(server: DavServer, save: Boolean = false) {
@@ -112,6 +113,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         connection = viewModelScope.launch {
             try {
                 val root = dav.listing(server, server.baseUrl)
+                val mountKey = withContext(Dispatchers.Default) { root.mountKey() }
+                val cached = previews.cache.read(server, mountKey)
                 if (save) withContext(Dispatchers.IO) { store.save(server) }
                 store.setLastUsed(server.id)
                 scanner?.cancel()
@@ -125,9 +128,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 deletedImages.clear()
                 val profiles = current.servers.filterNot { it.id == server.id } + server
                 current = AppState(profiles, server, current.light, transferRegistration = root.supportsRegistration,
+                    images = cached?.first ?: MediaLibrary(), videos = cached?.second ?: MediaLibrary(),
                     scanning = true, autoPictureInPicture = current.autoPictureInPicture,
                     imageRoot = current.imageRoot.takeIf { sameServer }, videoRoot = current.videoRoot.takeIf { sameServer })
-                scanner = viewModelScope.launch { scan(server, root) }
+                scanner = viewModelScope.launch { scan(server, root, mountKey, cached) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -139,10 +143,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private suspend fun scan(server: DavServer, root: DavListing) {
+    private suspend fun scan(server: DavServer, root: DavListing, mountKey: String, cached: Pair<MediaLibrary, MediaLibrary>?) {
         val mount = root.library?.let { DavEntry(server.name, server.baseUrl, true, 0, "", it) }
         val skipped = withContext(Dispatchers.Default) {
-            scanLibrary(root.entries, { dav.list(server, it) }, mount) { images, videos ->
+            scanLibrary(root.entries, { dav.list(server, it) }, mount, incremental = cached == null, cached = cached) { images, videos ->
                 withContext(Dispatchers.Main.immediate) {
                     current = current.copy(images = images.excluding(deletedImages), videos = videos)
                 }
@@ -152,6 +156,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         current = current.copy(scanning = false, message = warning,
             imageRoot = current.images.folder(current.imageRoot)?.url,
             videoRoot = current.videos.folder(current.videoRoot)?.url)
+        if (skipped == 0 || cached != null) previews.cache.write(server, mountKey, current.images, current.videos)
     }
 
     fun filterRoot(pictures: Boolean, root: String?) {
@@ -177,6 +182,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 withContext(Dispatchers.IO) { store.delete(server.id) }
                 if (current.active?.id == server.id) logout()
+                previews.cache.invalidate(server)
                 current = current.copy(servers = current.servers.filterNot { it.id == server.id })
             } catch (e: Exception) {
                 ensureActive()
@@ -313,6 +319,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 val next = sequence.removeSelected()
                 if (next != null) showImage(server, next) else closeMedia()
                 notify("图片已从服务器删除")
+                previews.cache.invalidate(server, entry)
             } catch (e: Exception) {
                 ensureActive()
                 notify(if (e is IOException) "无法确认删除结果，请检查网络并刷新列表" else e.description())

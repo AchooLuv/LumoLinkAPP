@@ -2,7 +2,6 @@ package io.github.achooluv.lumolinkapp
 
 import android.Manifest
 import android.app.NotificationManager
-import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
@@ -302,7 +301,7 @@ internal fun TransferScreen(
                             Text("传输记录", color = p.text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                             Text("文件保存到 下载/LumoLink", color = p.muted, fontSize = 12.sp)
                         }
-                        if (status.errors.isNotEmpty() && status.paired) TextButton(onClick = controller::retry) { Text("重试") }
+                        if (status.errors.isNotEmpty() && status.paired) TextButton(onClick = controller::reconnect) { Text("重试") }
                         TextButton(onClick = { confirmClear = true }, enabled = hasFinished && !clearing) {
                             Text("清空记录", color = if (hasFinished && !clearing) p.muted else p.muted.copy(alpha = 0.5f))
                         }
@@ -333,7 +332,10 @@ internal fun TransferScreen(
             itemsIndexed(records, key = { _, item -> item.incoming.toString() + "/" + item.id }) { index, item ->
                 val percent = status.active[item.id]
                 val problem = status.errors[item.id]
-                TransferRecordRow(item, percent, problem, index == 0, index == records.lastIndex, date) {
+                val openFile: (() -> Unit)? = item.saved?.takeIf { item.acknowledged }?.let { uri ->
+                    { ctx.startActivity(OpenFileActivity.intent(ctx, Uri.parse(uri), fileMime(item.name))) }
+                }
+                TransferRecordRow(item, percent, problem, index == 0, index == records.lastIndex, date, openFile) {
                     if (item.incoming && item.acknowledged && item.kind == "text") {
                         IconButton(onClick = {
                             scope.launch {
@@ -344,12 +346,6 @@ internal fun TransferScreen(
                                 catch (_: Exception) { ensureActive(); tell("无法读取这条文本") }
                             }
                         }) { Icon(Icons.Outlined.ContentCopy, "复制文本", tint = p.cyan, modifier = Modifier.size(19.dp)) }
-                    } else if (item.saved != null && item.acknowledged) {
-                        IconButton(onClick = {
-                            try { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(item.saved)).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)) }
-                            catch (_: ActivityNotFoundException) { tell("请在系统文件管理器的 下载/LumoLink 中查看") }
-                            catch (_: SecurityException) { tell("文件已移走或无法访问") }
-                        }) { Icon(Icons.AutoMirrored.Outlined.OpenInNew, "打开文件", tint = p.cyan, modifier = Modifier.size(19.dp)) }
                     } else if (!item.incoming && !item.acknowledged && percent == null) {
                         IconButton(onClick = { cancel = item }) { Icon(Icons.Outlined.Close, "取消发送", tint = p.muted, modifier = Modifier.size(19.dp)) }
                     }
@@ -393,34 +389,39 @@ internal fun TransferScreen(
 
 @Composable
 private fun TransferRecordRow(item: TransferItem, percent: Int?, problem: String?, first: Boolean, last: Boolean,
-                              date: DateFormat, action: @Composable () -> Unit) {
+                              date: DateFormat, openFile: (() -> Unit)?, action: @Composable () -> Unit) {
     val top = if (first) 14.dp else 0.dp
     val bottom = if (last) 14.dp else 0.dp
     Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(top, top, bottom, bottom), color = p.card) {
         Column {
             if (!first) HorizontalDivider(Modifier.padding(horizontal = 12.dp), color = p.line)
-            Row(Modifier.heightIn(min = 65.dp).padding(start = 12.dp, end = 5.dp, top = 7.dp, bottom = 7.dp),
+            Row(Modifier.then(if (openFile == null) Modifier else Modifier.clickable(
+                onClickLabel = "打开文件", onClick = openFile))
+                .heightIn(min = 65.dp).padding(start = 12.dp, end = 14.dp, top = 7.dp, bottom = 7.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 TransferGlyph(if (item.incoming) Icons.Outlined.Download else Icons.Outlined.Upload)
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Text(item.name, color = p.text, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    Text(item.name, color = p.text, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         fontWeight = FontWeight.Medium)
                     val detail = remember(item.size, item.created, date) { transferSize(item.size) + " · " + date.format(Date(item.created)) }
-                    Text(detail, color = p.muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    val label = when {
-                        item.acknowledged -> if (item.incoming) "已接收" else "已发送"
-                        percent != null -> (if (item.incoming) "接收" else "发送") + "中 · $percent%"
-                        problem != null -> "等待重试 · $problem"
-                        item.incoming -> "等待接收"
-                        else -> "等待发送"
-                    }
-                    Text(label, color = when {
-                        problem != null -> p.dangerText
-                        item.acknowledged || percent != null -> p.cyan
-                        else -> p.muted
-                    }, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(problem ?: detail, color = if (problem == null) p.muted else p.dangerText,
+                        fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                action()
+                val label = when {
+                    item.acknowledged -> if (item.incoming) "已接收" else "已发送"
+                    percent != null -> "$percent%"
+                    problem != null -> "等待重试"
+                    item.incoming -> "等待接收"
+                    else -> "等待发送"
+                }
+                if (openFile != null) Icon(Icons.AutoMirrored.Outlined.OpenInNew, null,
+                    tint = p.cyan, modifier = Modifier.size(19.dp))
+                else action()
+                Text(label, color = when {
+                    problem != null -> p.dangerText
+                    item.acknowledged || percent != null -> p.cyan
+                    else -> p.muted
+                }, fontSize = 12.sp, maxLines = 1)
             }
             if (percent != null) LinearProgressIndicator(progress = { percent.coerceIn(0, 100) / 100f },
                 modifier = Modifier.fillMaxWidth().padding(start = 58.dp, end = 14.dp, bottom = 6.dp).height(3.dp).clip(CircleShape),

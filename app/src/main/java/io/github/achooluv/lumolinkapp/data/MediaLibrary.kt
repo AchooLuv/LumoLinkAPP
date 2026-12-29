@@ -3,6 +3,7 @@ package io.github.achooluv.lumolinkapp.data
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import java.io.IOException
 
 // Only LumoLink mounts carry these properties. Standard DAV roots can contain both media types.
 data class LibrarySettings(val scope: String, val maxDepth: Int?, val serverFiltered: Boolean = false)
@@ -56,12 +57,38 @@ private class Index(roots: List<DavEntry>, scope: String) {
     })
 }
 
+private fun MediaLibrary.retainingFailedDirectories(
+    previous: MediaLibrary, failed: Set<String>, mounts: List<DavEntry>,
+): MediaLibrary {
+    if (failed.isEmpty()) return this
+    val known = all.mapTo(hashSetOf()) { it.url }
+    val failedPaths = failed.mapTo(hashSetOf()) { it.substringBefore('#').substringBefore('?') }
+    val retained = previous.all.filter { item ->
+        val path = item.url.substringBefore('#').substringBefore('?')
+        var end = path.lastIndexOf('/')
+        while (end >= 0 && path.substring(0, end + 1) !in failedPaths) end = path.lastIndexOf('/', end - 1)
+        end >= 0 && item.url !in known
+    }
+    if (retained.isEmpty()) return this
+    val retainedUrls = retained.mapTo(hashSetOf()) { it.url }
+    val groups = folders.associateByTo(linkedMapOf()) { it.url }
+    val mountNames = mounts.associate { it.url to it.name }
+    for (folder in previous.folders) {
+        val name = mountNames[folder.url] ?: continue
+        val items = folder.items.filter { it.url in retainedUrls }
+        if (items.isNotEmpty()) groups[folder.url] = MediaFolder(folder.url, name, groups[folder.url]?.items.orEmpty() + items)
+    }
+    return MediaLibrary(all + retained, groups.values.toList())
+}
+
 private data class Directory(val root: DavEntry, val url: String, val depth: Int)
 
 internal suspend fun scanLibrary(
     top: List<DavEntry>,
     list: suspend (String) -> List<DavEntry>,
     mountedRoot: DavEntry? = null,
+    incremental: Boolean = true,
+    cached: Pair<MediaLibrary, MediaLibrary>? = null,
     publish: suspend (MediaLibrary, MediaLibrary) -> Unit,
 ): Int {
     val mounts = if (mountedRoot == null) top else listOf(mountedRoot)
@@ -69,6 +96,7 @@ internal suspend fun scanLibrary(
     val videos = Index(mounts, "video")
     val queue = ArrayDeque<Directory>()
     val visited = mutableSetOf<String>()
+    val unavailable = mutableSetOf<String>()
     var skipped = 0
     var changed = true
     fun collect(entries: List<DavEntry>, parent: Directory?) {
@@ -92,7 +120,7 @@ internal suspend fun scanLibrary(
     }
     collect(top, mountedRoot?.let { Directory(it, it.url, 0) })
     var lastUpdate = System.nanoTime()
-    if (queue.isNotEmpty()) {
+    if (incremental && queue.isNotEmpty()) {
         publish(images.snapshot(), videos.snapshot())
         changed = false
     }
@@ -103,19 +131,27 @@ internal suspend fun scanLibrary(
             list(directory.url)
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Exception) {
+        } catch (e: Exception) {
             currentCoroutineContext().ensureActive()
             skipped++
+            if (e is IOException || e is DavStatusError && (e.status in 500..599 || e.status == 429)) {
+                unavailable.add(directory.url)
+            }
             continue
         }
         collect(entries, directory)
         val now = System.nanoTime()
-        if (changed && now - lastUpdate >= 400_000_000L && queue.isNotEmpty()) {
+        if (incremental && changed && now - lastUpdate >= 400_000_000L && queue.isNotEmpty()) {
             publish(images.snapshot(), videos.snapshot())
             lastUpdate = now
             changed = false
         }
     }
-    publish(images.snapshot(), videos.snapshot())
+    val imageIndex = images.snapshot()
+    val videoIndex = videos.snapshot()
+    publish(
+        if (cached == null) imageIndex else imageIndex.retainingFailedDirectories(cached.first, unavailable, mounts),
+        if (cached == null) videoIndex else videoIndex.retainingFailedDirectories(cached.second, unavailable, mounts),
+    )
     return skipped
 }

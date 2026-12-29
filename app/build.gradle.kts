@@ -18,8 +18,9 @@ android {
         applicationId = "io.github.achooluv.lumolinkapp"
         minSdk = 29
         targetSdk = 35
-        versionCode = 9
-        versionName = "0.2.0"
+        versionCode = 10
+        versionName = "0.3.0"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters += providers.gradleProperty("targetAbis").orNull?.split(',') ?: listOf("arm64-v8a") }
     }
 
@@ -49,7 +50,10 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
-    buildFeatures { compose = true }
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
 }
 
 dependencies {
@@ -69,6 +73,8 @@ dependencies {
     implementation("io.coil-kt:coil-compose:2.7.0")
     implementation(libs.kotlinx.coroutines.android)
     testImplementation(libs.junit)
+    androidTestImplementation(libs.junit)
+    androidTestImplementation("androidx.test:runner:1.7.0")
 }
 
 tasks.register<Copy>("copyReleaseApk") {

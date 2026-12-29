@@ -336,6 +336,7 @@ private fun Settings(s: AppState, model: AppViewModel, openTransfers: () -> Unit
             }
             Action("添加连接", Icons.Outlined.Add, Modifier.fillMaxWidth(), enabled = !s.connecting) { model.showForm() }
         }
+        VersionCard()
         Action("退出登录", Icons.Outlined.Logout, Modifier.fillMaxWidth(), danger = true, click = model::logout)
         Spacer(Modifier.height(64.dp))
     }

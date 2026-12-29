@@ -11,6 +11,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -31,6 +32,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
@@ -327,8 +329,17 @@ private fun PlaybackSurface(player: Player?, entry: DavEntry, status: VideoStatu
                             openPlaylist: () -> Unit, retry: () -> Unit, modifier: Modifier) {
     val failed = connectionFailed || status.failed
     var showControls by remember(entry.url, fullscreen) { mutableStateOf(true) }
-    var scrub by remember(entry.url) { mutableStateOf<Float?>(null) }
     var position by remember(entry.url) { mutableLongStateOf(player?.currentPosition ?: 0) }
+    val duration = status.duration.coerceAtLeast(0L)
+    val canSeek = !failed && status.seekable && duration > 0
+    var scrub by remember(entry.url, fullscreen, inPictureInPicture, canSeek, duration) { mutableStateOf<Float?>(null) }
+    fun finishSeek() {
+        scrub?.let {
+            position = (it * duration).toLong().coerceAtMost(duration)
+            player?.seekTo(position)
+        }
+        scrub = null
+    }
     var bufferedPosition by remember(entry.url) { mutableLongStateOf(0) }
     val visible = !inPictureInPicture && (showControls || !status.playing || failed)
     fun updateProgress(player: Player) {
@@ -364,10 +375,31 @@ private fun PlaybackSurface(player: Player?, entry: DavEntry, status: VideoStatu
             update = { it.player = player; it.keepScreenOn = status.playWhenReady && !failed },
             onRelease = { it.player = null }, modifier = Modifier.fillMaxSize())
         if (entry.isAudio) Image(painterResource(R.drawable.brand_dark), null, Modifier.size(56.dp).align(Alignment.Center))
-        if (!inPictureInPicture) Box(Modifier.fillMaxSize().clickable(interactionSource = null, indication = null,
-            onClickLabel = if (showControls) "隐藏播放控件" else "显示播放控件") { showControls = !showControls })
         if (inPictureInPicture) return@Box
-        if (failed) {
+        val swipe = if (entry.isVideo && canSeek && player != null) {
+            Modifier.pointerInput(player, entry.url, duration, fullscreen) {
+                var fraction = 0f
+                detectHorizontalDragGestures(
+                    onDragStart = {
+                        fraction = player.currentPosition.toFloat() / duration
+                        showControls = true
+                    },
+                    onDragCancel = { scrub = null },
+                    onDragEnd = { finishSeek() },
+                ) { _, dx ->
+                    fraction = (fraction + dx / size.width).coerceIn(0f, 1f)
+                    scrub = fraction
+                }
+            }
+        } else Modifier
+        Box(Modifier.fillMaxSize().then(swipe).clickable(interactionSource = null, indication = null,
+            onClickLabel = if (showControls) "隐藏播放控件" else "显示播放控件") { showControls = !showControls })
+        val target = scrub
+        if (target != null) {
+            Text("${mediaTime((target * duration).toLong())} / ${mediaTime(duration)}",
+                Modifier.align(Alignment.Center).background(Color.Black.copy(.72f), RoundedCornerShape(10.dp))
+                    .padding(horizontal = 16.dp, vertical = 9.dp), color = Color.White, fontFamily = FontFamily.Monospace)
+        } else if (failed) {
             Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
                 Text("播放失败，请检查网络或媒体格式", color = Color.White, fontSize = 13.sp)
                 TextButton(onClick = retry) { Text("重试", color = Color.White) }
@@ -377,7 +409,7 @@ private fun PlaybackSurface(player: Player?, entry: DavEntry, status: VideoStatu
         }
         AnimatedVisibility(visible, Modifier.align(Alignment.TopCenter), enter = fadeIn(), exit = fadeOut()) {
             Row(Modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(Color.Black.copy(.70f), Color.Transparent)))
-                .then(if (fullscreen) Modifier.windowInsetsPadding(WindowInsets.displayCutout.union(WindowInsets.statusBarsIgnoringVisibility)
+                .then(if (fullscreen) Modifier.windowInsetsPadding(WindowInsets.displayCutout
                     .only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)) else Modifier)
                 .padding(start = 4.dp, end = 8.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 VideoIcon(Icons.AutoMirrored.Outlined.ArrowBack, if (fullscreen) "退出全屏" else "返回", click = back)
@@ -402,12 +434,11 @@ private fun PlaybackSurface(player: Player?, entry: DavEntry, status: VideoStatu
                         player?.play()
                     }
                 }
-                val duration = status.duration.coerceAtLeast(0L)
                 val value = scrub ?: if (duration > 0) (position.toFloat() / duration).coerceIn(0f, 1f) else 0f
                 val buffered = if (duration > 0) (bufferedPosition.toFloat() / duration).coerceIn(0f, 1f) else 0f
                 PlaybackSeekBar(value = value, buffered = buffered, onValueChange = { scrub = it },
-                    onValueChangeFinished = { scrub?.let { position = (it * duration).toLong(); player?.seekTo(position) }; scrub = null },
-                    enabled = duration > 0 && status.seekable, modifier = Modifier.weight(1f))
+                    onValueChangeFinished = ::finishSeek,
+                    enabled = canSeek, modifier = Modifier.weight(1f))
                 Text("${mediaTime(scrub?.let { (it * duration).toLong() } ?: position)} / ${mediaTime(duration)}",
                     Modifier.padding(horizontal = 7.dp), color = Color.White, fontSize = 10.sp,
                     fontFamily = FontFamily.Monospace, maxLines = 1)

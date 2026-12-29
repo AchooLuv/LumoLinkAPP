@@ -17,7 +17,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.achooluv.lumolinkapp.data.*
+import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import coil.imageLoader
 import android.media.MediaMetadataRetriever
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -29,13 +32,16 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import coil.compose.AsyncImage
-import coil.request.CachePolicy
 import coil.request.ImageRequest
 import kotlinx.coroutines.*
 
 private val covers = Dispatchers.IO.limitedParallelism(2)
 
-internal class PreviewCache {
+internal class PreviewCache(context: Context) {
+    // 带版本的 DAV 列表已经标明了文件是否变化，无需为每张图重新发 HTTP 请求。
+    val images = context.imageLoader.newBuilder().respectCacheHeaders(false).build()
+    val cache = LibraryCache(images.diskCache)
+
     val ratios = android.util.LruCache<String, Float>(1500)
     val frames = object : android.util.LruCache<String, Bitmap>(12 * 1024 * 1024) {
         override fun sizeOf(key: String, value: Bitmap) = value.allocationByteCount
@@ -81,10 +87,11 @@ internal fun Library(server: DavServer, entries: List<DavEntry>, pictures: Boole
                         val request = remember(server, item) {
                             ImageRequest.Builder(context).data(item.url)
                                 .addHeader("Authorization", CredentialsHelper.basic(server.username, server.password))
-                                .diskCachePolicy(CachePolicy.DISABLED)
+                                .diskCacheKey(key)
                                 .memoryCacheKey(key).build()
                         }
-                        AsyncImage(request, item.name, Modifier.fillMaxSize(), contentScale = ContentScale.Crop,
+                        AsyncImage(request, item.name, imageLoader = if (item.revision.isEmpty()) context.imageLoader else previews.images,
+                            modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop,
                             onSuccess = { state ->
                                 val size = state.painter.intrinsicSize
                                 setRatio(size.width, size.height)
@@ -104,11 +111,16 @@ internal fun Library(server: DavServer, entries: List<DavEntry>, pictures: Boole
 
 @Composable
 internal fun VideoCover(server: DavServer, item: DavEntry, previews: PreviewCache, onFrame: ((Bitmap) -> Unit)? = null) {
-    val key = previewKey(server, item)
+    val key = "cover|" + previewKey(server, item)
     val cover by key(key) {
         produceState(previews.frames.get(key)) {
             value = previews.frames.get(key) ?: withContext(covers) {
-                previews.frames.get(key) ?: readVideoCover(server, item)
+                previews.frames.get(key) ?: previews.cache.readFile(key) { BitmapFactory.decodeFile(it.path) }
+                    ?: readVideoCover(server, item)?.also { frame ->
+                        if (item.revision.isNotEmpty()) previews.cache.writeFile(key) { file ->
+                            file.outputStream().use { frame.compress(Bitmap.CompressFormat.JPEG, 90, it) }
+                        }
+                    }
             }?.also { previews.frames.put(key, it) }
         }
     }
@@ -117,8 +129,6 @@ internal fun VideoCover(server: DavServer, item: DavEntry, previews: PreviewCach
         Image(remember(it) { it.asImageBitmap() }, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
     }
 }
-
-private fun previewKey(server: DavServer, item: DavEntry) = "${server.id}|${item.url}|${item.size}"
 
 private fun readVideoCover(server: DavServer, item: DavEntry): Bitmap? {
     val media = MediaMetadataRetriever()

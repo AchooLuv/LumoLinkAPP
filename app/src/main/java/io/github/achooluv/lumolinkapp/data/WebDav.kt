@@ -31,6 +31,8 @@ import kotlin.coroutines.resume
 
 data class DavServer(val id: String, val name: String, val baseUrl: String, val username: String, val password: String)
 
+internal class DavStatusError(val status: Int, message: String) : Exception(message)
+
 object CredentialsHelper {
     fun basic(username: String, password: String): String = Credentials.basic(username, password, Charsets.UTF_8)
 }
@@ -40,7 +42,7 @@ internal data class DavListing(val entries: List<DavEntry>, val library: Library
                                val supportsRegistration: Boolean = false)
 
 data class DavEntry(val name: String, val url: String, val directory: Boolean, val size: Long, val contentType: String,
-                    val library: LibrarySettings? = null) {
+                    val library: LibrarySettings? = null, val revision: String = "") {
     private val extension = if (directory) "" else name.substringAfterLast('.', "").lowercase()
     val isImage = !directory && (contentType.startsWith("image/") || extension in imageExtensions)
     val isVideo = !directory && (contentType.startsWith("video/") || extension in videoExtensions)
@@ -57,7 +59,7 @@ data class DavEntry(val name: String, val url: String, val directory: Boolean, v
 
 class WebDav(private val http: OkHttpClient = OkHttpClient.Builder()
     .connectTimeout(12, TimeUnit.SECONDS).readTimeout(35, TimeUnit.SECONDS).build()) {
-    private val propfindBody = """<?xml version="1.0" encoding="utf-8"?><d:propfind xmlns:d="DAV:"><d:prop><d:displayname/><d:resourcetype/><d:getcontentlength/><d:getcontenttype/></d:prop></d:propfind>"""
+    private val propfindBody = """<?xml version="1.0" encoding="utf-8"?><d:propfind xmlns:d="DAV:"><d:prop><d:displayname/><d:resourcetype/><d:getcontentlength/><d:getcontenttype/><d:getetag/><d:getlastmodified/></d:prop></d:propfind>"""
         .toRequestBody("application/xml; charset=utf-8".toMediaType())
     private val deletes = http.newBuilder().followRedirects(false).build()
 
@@ -76,10 +78,10 @@ class WebDav(private val http: OkHttpClient = OkHttpClient.Builder()
             .build()
         return http.newCall(request).awaitResponse { response, checkActive ->
             when (response.code) {
-                401, 403 -> error("账号或密码错误，或此目录没有访问权限")
-                404 -> error("服务器上找不到此目录，请检查 WebDAV 地址")
+                401, 403 -> throw DavStatusError(response.code, "账号或密码错误，或此目录没有访问权限")
+                404, 410 -> throw DavStatusError(response.code, "服务器上找不到此目录，请检查 WebDAV 地址")
             }
-            if (!response.isSuccessful) error("WebDAV 返回 HTTP ${response.code}")
+            if (!response.isSuccessful) throw DavStatusError(response.code, "WebDAV 返回 HTTP ${response.code}")
             val body = response.body ?: error("服务器没有返回目录内容")
             parseMultistatus(body.byteStream(), response.request.url, response.header("X-LumoLink-Library-View") == "1", checkActive)
                 .copy(supportsRegistration = response.header("X-LumoLink-Transfer-Registration") == "1" &&
@@ -164,6 +166,8 @@ class WebDav(private val http: OkHttpClient = OkHttpClient.Builder()
         var isDirectory = false
         var size = 0L
         var contentType = ""
+        var etag = ""
+        var modified = ""
         var library: LibrarySettings? = null
         var currentLibrary: LibrarySettings? = null
         var capture = ""
@@ -173,8 +177,8 @@ class WebDav(private val http: OkHttpClient = OkHttpClient.Builder()
             when (parser.eventType) {
                 XmlPullParser.START_TAG -> when (parser.name.substringAfter(':')) {
                     "multistatus" -> multistatus = parser.depth == 1
-                    "response" -> { library = null; href = ""; displayName = ""; isDirectory = false; size = 0L; contentType = "" }
-                    "href", "displayname", "getcontentlength", "getcontenttype" -> capture = parser.name.substringAfter(':')
+                    "response" -> { library = null; href = ""; displayName = ""; isDirectory = false; size = 0L; contentType = ""; etag = ""; modified = "" }
+                    "href", "displayname", "getcontentlength", "getcontenttype", "getetag", "getlastmodified" -> capture = parser.name.substringAfter(':')
                     "collection" -> isDirectory = true
                     "library" -> if (parser.namespace == "urn:lumolink") {
                         val scope = parser.getAttributeValue(null, "scope")
@@ -189,6 +193,8 @@ class WebDav(private val http: OkHttpClient = OkHttpClient.Builder()
                     "displayname" -> displayName += parser.text
                     "getcontentlength" -> size = parser.text.toLongOrNull() ?: size
                     "getcontenttype" -> contentType += parser.text
+                    "getetag" -> etag += parser.text
+                    "getlastmodified" -> modified += parser.text
                 }
                 XmlPullParser.END_TAG -> {
                     val name = parser.name.substringAfter(':')
@@ -209,7 +215,8 @@ class WebDav(private val http: OkHttpClient = OkHttpClient.Builder()
                             }
                             val url = if (isDirectory && !resolved.encodedPath.endsWith('/'))
                                 resolved.newBuilder().addPathSegment("").build() else resolved
-                            results += DavEntry(entryName, url.toString(), isDirectory, size, contentType.trim().lowercase(), library)
+                            results += DavEntry(entryName, url.toString(), isDirectory, size, contentType.trim().lowercase(),
+                                library, etag.trim().ifEmpty { modified.trim() })
                         }
                     }
                 }

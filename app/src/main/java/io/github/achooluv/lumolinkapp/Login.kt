@@ -4,6 +4,7 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Login
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -201,8 +202,11 @@ fun Login(s: AppState, model: AppViewModel) {
                         }
                     })
                 (error ?: s.formError)?.let { Text(it, color = p.dangerText, fontSize = 13.sp) }
+                if (editing != null && (normalizeAddress(address) != editing.baseUrl || user.trim() != editing.username)) {
+                    Text("保存后将切换到该账号，原连接及其传输队列会保留。", color = p.muted, fontSize = 13.sp)
+                }
                 Action(when { s.connecting -> "正在连接…"; existing -> "保存并连接"; else -> "登录" },
-                    Icons.Outlined.Login, Modifier.fillMaxWidth(), primary = true, enabled = !s.connecting, click = ::submit)
+                    Icons.AutoMirrored.Outlined.Login, Modifier.fillMaxWidth(), primary = true, enabled = !s.connecting, click = ::submit)
                 Text(if (address.isNotBlank() && !address.startsWith("https://", true))
                     "HTTP 未加密，请仅在可信局域网中使用。" else "密码加密保存在本机，下次打开自动登录。",
                     color = p.muted, fontSize = 12.sp, lineHeight = 17.sp)

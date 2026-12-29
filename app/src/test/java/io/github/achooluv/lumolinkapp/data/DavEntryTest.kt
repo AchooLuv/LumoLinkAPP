@@ -93,4 +93,38 @@ class DavEntryTest {
         assertEquals(5, skipped)
         assertEquals(listOf(photo), snapshots.last().all)
     }
+
+    @Test fun refreshRetainsOnlyTemporarilyUnavailableSubtrees() = kotlinx.coroutines.runBlocking {
+        val mount = DavEntry("图片库", "https://example.test/photos/", true, 0, "", LibrarySettings("image", 2))
+        fun directory(name: String) = DavEntry(name, mount.url + name + "/", true, 0, "")
+        fun photo(path: String) = DavEntry("photo.jpg", mount.url + path, false, 1, "image/jpeg")
+        val offline = directory("album").let { it.copy(url = it.url + "?view=local") }
+        val limited = directory("busy")
+        val forbidden = directory("private")
+        val missing = directory("missing")
+        val refreshed = directory("album-old")
+        val retained = photo("album/nested/old.jpg?token=/private/")
+        val busyPhoto = photo("busy/cached.jpg")
+        val stale = listOf(retained, busyPhoto, photo("private/stale.jpg"), photo("missing/stale.jpg"), photo("album-old/stale.jpg"))
+        val fresh = photo("album-old/fresh.jpg")
+        val cache = MediaLibrary(stale, listOf(MediaFolder(mount.url, mount.name, stale)))
+        var images = MediaLibrary()
+        val skipped = scanLibrary(listOf(mount), { url ->
+            when (url) {
+                mount.url -> listOf(offline, limited, forbidden, missing, refreshed)
+                offline.url -> throw java.io.IOException("Connection lost")
+                limited.url -> throw DavStatusError(503, "Unavailable")
+                forbidden.url -> throw DavStatusError(403, "Forbidden")
+                missing.url -> throw DavStatusError(404, "Missing")
+                refreshed.url -> listOf(fresh)
+                else -> error("Unexpected directory $url")
+            }
+        }, incremental = false, cached = cache to MediaLibrary()) { found, videos ->
+            images = found
+            assertTrue(videos.all.isEmpty())
+        }
+        assertEquals(4, skipped)
+        assertEquals(listOf(fresh, retained, busyPhoto), images.all)
+        assertEquals(images.all, images.folder(mount.url)?.items)
+    }
 }
