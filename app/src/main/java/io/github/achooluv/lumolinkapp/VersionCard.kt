@@ -1,11 +1,16 @@
 package io.github.achooluv.lumolinkapp
 
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.net.Uri
 import android.text.format.Formatter
+import android.widget.Toast
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -13,10 +18,20 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+
+@Composable
+private fun RowScope.AboutLabel(title: String, subtitle: String) {
+    Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
+        Text(title, color = p.text, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+        Text(subtitle, color = p.muted, fontSize = 13.sp)
+    }
+}
 
 @Composable
 internal fun VersionCard() {
@@ -37,18 +52,27 @@ internal fun VersionCard() {
         else -> "检查更新"
     }
     Panel {
-        Row(Modifier.fillMaxWidth().clickable(enabled = stage != AppUpdateState.Checking) {
+        Row(Modifier.fillMaxWidth().clickable(enabled = stage != AppUpdateState.Checking, role = Role.Button) {
             visible = true
             if (available == null) updates.check()
         }.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Outlined.SystemUpdate, null, Modifier.size(21.dp), tint = p.cyan)
-            Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
-                Text("应用版本", color = p.text, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
-                Text("v${BuildConfig.VERSION_NAME}", color = p.muted, fontSize = 13.sp)
-            }
+            AboutLabel("应用版本", "v${BuildConfig.VERSION_NAME}")
             Text(label, color = p.cyan, fontSize = 13.sp)
         }
         if (stage is AppUpdateState.CheckFailed) Text(stage.message, color = p.dangerText, fontSize = 12.sp)
+        HorizontalDivider(color = p.line)
+        Row(Modifier.fillMaxWidth().clickable(role = Role.Button) {
+            try {
+                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(PROJECT_URL)))
+            } catch (_: ActivityNotFoundException) {
+                Toast.makeText(context, "没有可打开项目主页的应用", Toast.LENGTH_SHORT).show()
+            }
+        }.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(painterResource(R.drawable.ic_github), null, Modifier.size(21.dp), tint = p.cyan)
+            AboutLabel("项目主页", "GitHub · $REPO")
+            Icon(Icons.AutoMirrored.Outlined.OpenInNew, null, Modifier.size(18.dp), tint = p.muted)
+        }
     }
     if (!visible || available == null) return
     val release = available.release

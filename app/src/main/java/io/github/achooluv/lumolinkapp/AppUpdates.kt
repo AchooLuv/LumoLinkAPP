@@ -17,7 +17,8 @@ import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
-private const val REPO = "AchooLuv/LumoLink"
+internal const val REPO = "AchooLuv/LumoLink"
+internal const val PROJECT_URL = "https://github.com/$REPO"
 
 internal data class AppRelease(val version: String, val notes: String, val apk: UpdateApk?)
 internal data class UpdateApk(val size: Long, val digest: String, val url: String)
@@ -35,7 +36,7 @@ private val SHA256 = Regex("[0-9a-fA-F]{64}")
 internal fun updateApk(tag: String, name: String, size: Long, digest: String, url: String): UpdateApk? {
     val version = tag.trimStart('v', 'V')
     if (name != "LumoLink-v$version-arm64.apk" || size <= 0) return null
-    val officialUrl = "https://github.com/$REPO/releases/download/$tag/$name"
+    val officialUrl = "$PROJECT_URL/releases/download/$tag/$name"
     if (url != officialUrl || !digest.startsWith("sha256:")) return null
     val checksum = digest.removePrefix("sha256:")
     if (!SHA256.matches(checksum)) return null
