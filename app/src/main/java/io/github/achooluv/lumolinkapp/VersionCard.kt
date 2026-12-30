@@ -56,12 +56,12 @@ internal fun VersionCard() {
     AlertDialog(onDismissRequest = { visible = false }, containerColor = p.panel,
         title = { Text("更新到 v${release.version}", color = p.text, fontSize = 20.sp) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(Modifier.height(260.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text("当前版本 v${BuildConfig.VERSION_NAME}" + (release.apk?.let {
                     "  ·  " + Formatter.formatShortFileSize(context, it.size)
                 } ?: ""), color = p.muted, fontSize = 13.sp)
                 Text(release.notes.ifBlank { "此版本暂无更新说明。" }, color = p.text,
-                    modifier = Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), fontSize = 14.sp)
+                    modifier = Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()), fontSize = 14.sp)
                 when {
                     release.apk == null -> Text("此版本没有可校验的 arm64 安装包。", color = p.dangerText)
                     stage is AppUpdateState.Downloading -> {
