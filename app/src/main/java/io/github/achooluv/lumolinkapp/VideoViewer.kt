@@ -3,6 +3,7 @@ package io.github.achooluv.lumolinkapp
 import android.content.pm.ActivityInfo
 import android.graphics.Rect
 import android.text.format.Formatter
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
@@ -328,10 +330,17 @@ private fun PlaybackSurface(player: Player?, entry: DavEntry, status: VideoStatu
                             openPip: (() -> Unit)?, back: () -> Unit, toggleFullscreen: () -> Unit,
                             openPlaylist: () -> Unit, retry: () -> Unit, modifier: Modifier) {
     val failed = connectionFailed || status.failed
+    val canLock = fullscreen && !failed && status.state != Player.STATE_ENDED
+    var locked by remember(entry.url, canLock) { mutableStateOf(false) }
     var showControls by remember(entry.url, fullscreen) { mutableStateOf(true) }
+    val context = LocalContext.current
+    BackHandler(locked && !inPictureInPicture) {
+        showControls = true
+        Toast.makeText(context, "请先点击右侧锁形按钮解锁", Toast.LENGTH_SHORT).show()
+    }
     var position by remember(entry.url) { mutableLongStateOf(player?.currentPosition ?: 0) }
     val duration = status.duration.coerceAtLeast(0L)
-    val canSeek = !failed && status.seekable && duration > 0
+    val canSeek = !locked && !failed && status.seekable && duration > 0
     var scrub by remember(entry.url, fullscreen, inPictureInPicture, canSeek, duration) { mutableStateOf<Float?>(null) }
     fun finishSeek() {
         scrub?.let {
@@ -341,7 +350,7 @@ private fun PlaybackSurface(player: Player?, entry: DavEntry, status: VideoStatu
         scrub = null
     }
     var bufferedPosition by remember(entry.url) { mutableLongStateOf(0) }
-    val visible = !inPictureInPicture && (showControls || !status.playing || failed)
+    val visible = !inPictureInPicture && !locked && (showControls || !status.playing || failed)
     fun updateProgress(player: Player) {
         position = player.currentPosition
         bufferedPosition = player.bufferedPosition
@@ -364,8 +373,8 @@ private fun PlaybackSurface(player: Player?, entry: DavEntry, status: VideoStatu
             }
         }
     }
-    LaunchedEffect(entry.url, showControls, status.playing, scrub != null) {
-        if (showControls && status.playing && scrub == null) {
+    LaunchedEffect(entry.url, showControls, locked, status.playing, scrub != null) {
+        if (showControls && (locked || status.playing) && scrub == null) {
             delay(4000)
             showControls = false
         }
@@ -393,7 +402,11 @@ private fun PlaybackSurface(player: Player?, entry: DavEntry, status: VideoStatu
             }
         } else Modifier
         Box(Modifier.fillMaxSize().then(swipe).clickable(interactionSource = null, indication = null,
-            onClickLabel = if (showControls) "隐藏播放控件" else "显示播放控件") { showControls = !showControls })
+            onClickLabel = when {
+                locked -> "显示解锁按钮"
+                showControls -> "隐藏播放控件"
+                else -> "显示播放控件"
+            }) { showControls = locked || !showControls })
         val target = scrub
         if (target != null) {
             Text("${mediaTime((target * duration).toLong())} / ${mediaTime(duration)}",
@@ -407,6 +420,20 @@ private fun PlaybackSurface(player: Player?, entry: DavEntry, status: VideoStatu
         } else if (player == null || status.state == Player.STATE_BUFFERING) {
             CircularProgressIndicator(Modifier.align(Alignment.Center).size(28.dp), color = Color.White, strokeWidth = 2.dp)
         }
+        if (canLock) key(locked) {
+            AnimatedVisibility(if (locked) showControls else visible, Modifier.align(Alignment.CenterEnd)
+                .windowInsetsPadding(WindowInsets.displayCutout.union(WindowInsets.navigationBarsIgnoringVisibility)
+                    .only(WindowInsetsSides.End)).padding(end = 12.dp), enter = fadeIn(), exit = fadeOut()) {
+                IconButton(onClick = {
+                    locked = !locked
+                    showControls = !locked
+                }, modifier = Modifier.background(Color.Black.copy(.48f), CircleShape)) {
+                    Icon(if (locked) Icons.Outlined.Lock else Icons.Outlined.LockOpen,
+                        if (locked) "解锁屏幕" else "锁定屏幕", tint = Color.White)
+                }
+            }
+        }
+        if (locked) return@Box
         AnimatedVisibility(visible, Modifier.align(Alignment.TopCenter), enter = fadeIn(), exit = fadeOut()) {
             Row(Modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(Color.Black.copy(.70f), Color.Transparent)))
                 .then(if (fullscreen) Modifier.windowInsetsPadding(WindowInsets.displayCutout
