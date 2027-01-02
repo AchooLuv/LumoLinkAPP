@@ -51,7 +51,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val store = ServerStore(app)
     private val dav = WebDav()
     private val prefs = app.getSharedPreferences("app_preferences", Application.MODE_PRIVATE)
-    private val mutable = MutableStateFlow(AppState(connecting = true))
+    private val mutable = MutableStateFlow(AppState(connecting = true, light = prefs.getString("theme", "dark") == "light"))
     val state = mutable.asStateFlow()
     internal val playback = PlaybackConnection(app)
     internal val previews = PreviewCache(app)

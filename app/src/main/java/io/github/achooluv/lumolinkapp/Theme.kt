@@ -1,6 +1,8 @@
 package io.github.achooluv.lumolinkapp
 
 import androidx.compose.foundation.*
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -20,8 +22,9 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 
 // Keep the semantic colours and 115° gradient in sync with LumoLink/src/style.css.
-class Palette(val light: Boolean) {
-    private fun pick(dark: Long, day: Long) = Color(if (light) day else dark)
+@Immutable
+class Palette(val light: Boolean, val lightFraction: Float = if (light) 1f else 0f) {
+    private fun pick(dark: Long, day: Long) = lerp(Color(dark), Color(day), lightFraction)
     val bg = pick(0xff07080c, 0xfff1f4fa)
     val panel = pick(0xff11141c, 0xffffffff)
     val raised = pick(0xff181c27, 0xfff6f8fd)
@@ -42,12 +45,12 @@ class Palette(val light: Boolean) {
     val dangerText = pick(0xffffb4b4, 0xffdc2626)
 }
 val Night = Palette(false)
-val Day = Palette(true)
-val LocalPalette = staticCompositionLocalOf { Night }
+val LocalPalette = compositionLocalOf { Night }
 val p: Palette @Composable get() = LocalPalette.current
+val PageInset = 10.dp
 
 fun Modifier.spectrum(colors: Palette, soft: Boolean = false) = drawWithCache {
-    val alpha = if (!soft) 1f else if (colors.light) .14f else .16f
+    val alpha = if (!soft) 1f else .16f - .02f * colors.lightFraction
     val axis = Offset(.906308f, .422618f)
     val delta = axis * ((size.width * axis.x + size.height * axis.y) / 2f)
     val center = Offset(size.width / 2, size.height / 2)
@@ -60,7 +63,8 @@ fun Modifier.spectrum(colors: Palette, soft: Boolean = false) = drawWithCache {
 
 @Composable
 fun LumoTheme(light: Boolean, edgeToEdgeContent: Boolean = false, content: @Composable () -> Unit) {
-    val c = if (light) Day else Night
+    val lightFraction by animateFloatAsState(if (light) 1f else 0f, tween(280), label = "theme")
+    val c = remember(light, lightFraction) { Palette(light, lightFraction) }
     val scheme = remember(c) {
         (if (light) lightColorScheme() else darkColorScheme()).copy(
             primary = c.accent, secondary = c.cyan, background = c.bg, surface = c.panel,
@@ -73,11 +77,11 @@ fun LumoTheme(light: Boolean, edgeToEdgeContent: Boolean = false, content: @Comp
             Box(Modifier.fillMaxSize().background(c.bg).drawWithCache {
                 val top = Brush.radialGradient(listOf(c.purple.copy(.10f), Color.Transparent),
                     Offset(size.width * .85f, -size.height * .1f), size.width * .95f)
-                val bottom = Brush.radialGradient(listOf(c.start.copy(if (light) .11f else .07f), Color.Transparent),
+                val bottom = Brush.radialGradient(listOf(c.start.copy(.07f + .04f * lightFraction), Color.Transparent),
                     Offset(-size.width * .05f, size.height * 1.05f), size.width * .85f)
-                val mid = Brush.radialGradient(listOf(c.pink.copy(.05f), Color.Transparent),
+                val mid = Brush.radialGradient(listOf(c.pink.copy(.05f * lightFraction), Color.Transparent),
                     Offset(size.width * .48f, size.height * .42f), size.width * .82f)
-                onDrawBehind { drawRect(top); drawRect(bottom); if (light) drawRect(mid) }
+                onDrawBehind { drawRect(top); drawRect(bottom); drawRect(mid) }
             }.then(if (edgeToEdgeContent) Modifier else Modifier.safeDrawingPadding())) { content() }
         }
     }

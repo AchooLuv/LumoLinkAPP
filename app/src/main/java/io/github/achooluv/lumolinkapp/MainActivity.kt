@@ -1,12 +1,15 @@
 package io.github.achooluv.lumolinkapp
 
 import androidx.compose.foundation.*
+import androidx.compose.animation.*
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -156,15 +159,21 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
-            LumoTheme(s.light, edgeToEdgeContent = !showTransfers && s.media?.isImage == false) {
+            LumoTheme(s.light, edgeToEdgeContent = true) {
                 val server = s.active
-                if (server == null) Login(s, model)
+                if (server == null) Box(Modifier.fillMaxSize().safeDrawingPadding()) { Login(s, model) }
                 else key(server.id) {
                     val pager = rememberPagerState { pages.size }
-                    if (showTransfers && !pipActive && !pipTransitioning) {
-                        TransferScreen(server, transfers, shared, { shared = null },
-                            { shared = null; showTransfers = false }, { enabled -> setBackgroundReceive(server, enabled) })
-                    } else Home(s, model, pager, pipActive || pipTransitioning) { showTransfers = true }
+                    AnimatedContent(showTransfers && !pipActive && !pipTransitioning,
+                        modifier = Modifier.fillMaxSize(), label = "transfers",
+                        transitionSpec = { pageTransition(if (targetState) 1 else -1, pipActive || pipTransitioning) }) { transferPage ->
+                        if (transferPage) {
+                            Box(Modifier.fillMaxSize().safeDrawingPadding()) {
+                                TransferScreen(server, transfers, shared, { shared = null },
+                                    { shared = null; showTransfers = false }, { enabled -> setBackgroundReceive(server, enabled) })
+                            }
+                        } else Home(s, model, pager, pipActive || pipTransitioning) { showTransfers = true }
+                    }
                 }
             }
         }
@@ -210,47 +219,81 @@ class MainActivity : ComponentActivity() {
 private val pages = listOf("图片" to Icons.Outlined.PhotoLibrary, "视频" to Icons.Outlined.Movie,
     "设置" to Icons.Outlined.Settings)
 
+private fun pageTransition(direction: Int, immediate: Boolean = false): ContentTransform {
+    val duration = if (immediate) 0 else 220
+    return ContentTransform(
+        slideInHorizontally(tween(duration)) { it * direction / 6 } + fadeIn(tween(duration)),
+        slideOutHorizontally(tween(duration)) { -it * direction / 6 } + fadeOut(tween(duration)),
+        sizeTransform = null)
+}
+
+private fun AppState.pageKey(): String = when {
+    formOpen -> "form"
+    media != null -> if (media.isImage) "image" else "video"
+    browsing -> "folders/" + browseScope + "/" + folders.lastOrNull()?.url.orEmpty()
+    else -> "home"
+}
+
+private fun AppState.pageDepth() = when {
+    formOpen -> 1001
+    media != null -> 1000
+    browsing -> folders.size + 1
+    else -> 0
+}
+
 @Composable
+@OptIn(ExperimentalMaterial3Api::class)
 private fun Home(s: AppState, model: AppViewModel, pager: PagerState, inPictureInPicture: Boolean, openTransfers: () -> Unit) {
     val scope = rememberCoroutineScope()
-    val server = s.active ?: return
     val imageGrid = key(s.imageRoot) { rememberLazyStaggeredGridState() }
     val videoGrid = key(s.videoRoot) { rememberLazyStaggeredGridState() }
     BackHandler(!s.formOpen && (s.media != null || s.browsing || pager.currentPage != 0)) {
         if (s.media != null || s.browsing) model.back() else scope.launch { pager.animateScrollToPage(0) }
     }
-    if (s.formOpen) {
-        Login(s, model)
-        return
+    AnimatedContent(s, modifier = Modifier.fillMaxSize(), contentKey = { it.pageKey() }, label = "subpage",
+        transitionSpec = { pageTransition(if (targetState.pageDepth() >= initialState.pageDepth()) 1 else -1, inPictureInPicture) }) { state ->
+        val videoPage = state.media?.isImage == false && !state.formOpen
+        Box(Modifier.fillMaxSize().then(if (videoPage) Modifier else Modifier.safeDrawingPadding())) {
+            when {
+                state.formOpen -> Login(state, model)
+                state.media != null -> MediaViewer(state, model, inPictureInPicture)
+                state.browsing -> Folders(state, model)
+                else -> HomeLibrary(state, model, pager, imageGrid, videoGrid, openTransfers)
+            }
+        }
     }
-    if (s.media != null) {
-        MediaViewer(s, model, inPictureInPicture)
-        return
-    }
-    if (s.browsing) {
-        Folders(s, model)
-        return
-    }
+}
+
+@Composable
+@OptIn(ExperimentalMaterial3Api::class)
+private fun HomeLibrary(s: AppState, model: AppViewModel, pager: PagerState,
+                        imageGrid: androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridState,
+                        videoGrid: androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridState,
+                        openTransfers: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    val server = s.active ?: return
     Box(Modifier.fillMaxSize()) {
         HorizontalPager(state = pager, modifier = Modifier.fillMaxSize(),
             verticalAlignment = Alignment.Top) { page ->
-            Column(Modifier.fillMaxSize().padding(horizontal = 18.dp)) {
+            Column(Modifier.fillMaxSize().padding(horizontal = PageInset)) {
                 if (page == 2) {
-                    AccountHeader(s, model)
                     s.message?.let { Text(it, color = p.dangerText, fontSize = 13.sp) }
-                    Settings(s, model, openTransfers)
+                    SettingsScreen(s, model, openTransfers)
                 } else {
                     val pictures = page == 0
                     val library = if (pictures) s.images else s.videos
                     val root = if (pictures) s.imageRoot else s.videoRoot
                     val folder = library.folder(root)
                     val busy = s.scanning || s.connecting
-                    FolderHeader(library, folder, busy, onSelect = { model.filterRoot(pictures, it) },
-                        onBrowse = { model.browse(scope = if (pictures) "image" else "video") }, onRefresh = { model.connect(server) })
+                    FolderHeader(if (pictures) "图片" else "视频", library, folder,
+                        onSelect = { model.filterRoot(pictures, it) },
+                        onBrowse = { model.browse(scope = if (pictures) "image" else "video") })
                     s.message?.let { Text(it, color = p.dangerText, fontSize = 13.sp) }
                     val entries = if (root == null) library.all else folder?.items.orEmpty()
-                    Library(server, entries, pictures, busy, if (pictures) imageGrid else videoGrid, model.previews) {
-                        model.open(it, entries)
+                    PullToRefreshBox(isRefreshing = busy, onRefresh = { if (!busy) model.connect(server) }, modifier = Modifier.weight(1f)) {
+                        Library(server, entries, pictures, busy, if (pictures) imageGrid else videoGrid, model.previews) {
+                            model.open(it, entries)
+                        }
                     }
                 }
             }
@@ -288,71 +331,5 @@ private fun BottomNavBar(pager: PagerState, onSelect: (Int) -> Unit,
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun Settings(s: AppState, model: AppViewModel, openTransfers: () -> Unit) {
-    var remove by remember { mutableStateOf<DavServer?>(null) }
-    val server = s.active ?: return
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        TransferEntry(openTransfers)
-        Panel {
-            Section(Icons.Outlined.Palette, "主题")
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                listOf(Night, Day).forEach { theme ->
-                    val selected = s.light == theme.light
-                    val shape = RoundedCornerShape(10.dp)
-                    Row(Modifier.weight(1f).clip(shape).background(theme.bg)
-                        .border(1.dp, if (selected) p.accent else p.line, shape)
-                        .selectable(selected, role = Role.RadioButton) { model.setTheme(theme.light) }.padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically) {
-                        Icon(if (theme.light) Icons.Outlined.LightMode else Icons.Outlined.DarkMode, null,
-                            Modifier.size(19.dp), tint = theme.cyan)
-                        Spacer(Modifier.width(8.dp))
-                        Text(if (theme.light) "浅色" else "深色", color = theme.text, fontSize = 14.sp)
-                        if (selected) {
-                            Spacer(Modifier.weight(1f))
-                            Icon(Icons.Outlined.Check, null, Modifier.size(18.dp), tint = theme.cyan)
-                        }
-                    }
-                }
-            }
-        }
-        Panel {
-            Section(Icons.Outlined.Storage, "连接与账号")
-            s.servers.forEach { item ->
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f).clickable(enabled = !s.connecting) { model.connect(item) }) {
-                        Text(item.name, color = if (item.id == server.id) p.cyan else p.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(item.username.ifBlank { "匿名" } + " · " + item.baseUrl, color = p.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                    if (item.id == server.id) {
-                        IconButton(enabled = !s.connecting, onClick = { model.connect(item) }) { Icon(Icons.Outlined.Refresh, "重新连接", tint = p.muted) }
-                    }
-                    IconButton(enabled = !s.connecting, onClick = { model.showForm(item) }) { Icon(Icons.Outlined.Edit, "编辑", tint = p.muted) }
-                    IconButton(enabled = !s.connecting, onClick = { remove = item }) { Icon(Icons.Outlined.DeleteOutline, "删除", tint = p.danger) }
-                }
-            }
-            Action("添加连接", Icons.Outlined.Add, Modifier.fillMaxWidth(), enabled = !s.connecting) { model.showForm() }
-        }
-        VersionCard()
-        Action("退出登录", Icons.Outlined.Logout, Modifier.fillMaxWidth(), danger = true, click = model::logout)
-        Spacer(Modifier.height(64.dp))
-    }
-    remove?.let { item ->
-        AlertDialog(onDismissRequest = { remove = null }, title = { Text("删除连接？") },
-            text = { Text("将移除本机保存的「" + item.name + "」及密码，服务器文件不受影响。") },
-            confirmButton = { TextButton(onClick = { remove = null; model.delete(item) }) { Text("删除", color = p.danger) } },
-            dismissButton = { TextButton(onClick = { remove = null }) { Text("取消") } })
-    }
-}
-
-@Composable
-private fun Section(icon: ImageVector, title: String) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Icon(icon, null, Modifier.size(20.dp), tint = p.cyan)
-        Spacer(Modifier.width(9.dp))
-        Text(title, color = p.text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
     }
 }

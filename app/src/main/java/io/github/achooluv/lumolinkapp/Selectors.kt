@@ -75,48 +75,26 @@ private fun AccountIcon() {
 }
 
 @Composable
-fun AccountHeader(s: AppState, model: AppViewModel) {
-    val server = s.active ?: return
+fun FolderHeader(title: String, library: MediaLibrary, selected: MediaFolder?, onSelect: (String?) -> Unit,
+                 onBrowse: () -> Unit) {
     var expanded by remember { mutableStateOf(false) }
-    Row(Modifier.fillMaxWidth().padding(vertical = 12.dp).clip(RoundedCornerShape(14.dp))
-        .clickable(enabled = !s.connecting, role = Role.Button, onClickLabel = "切换账号") { expanded = true }
-        .padding(vertical = 6.dp, horizontal = 4.dp), horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalAlignment = Alignment.CenterVertically) {
-        AccountIcon()
-        Column(Modifier.weight(1f)) {
-            Text(server.username.ifBlank { "匿名账号" }, color = p.text, fontWeight = FontWeight.SemiBold,
-                fontSize = 19.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(server.name, color = p.muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-        if (s.connecting) CircularProgressIndicator(Modifier.size(18.dp), color = p.cyan, strokeWidth = 2.dp)
-        else Icon(Icons.Outlined.SwapHoriz, "切换账号", tint = p.muted)
-    }
-    if (expanded) AccountPicker(s, { expanded = false }) { model.connect(it) }
-}
-
-@Composable
-fun FolderHeader(library: MediaLibrary, selected: MediaFolder?, busy: Boolean, onSelect: (String?) -> Unit,
-                 onBrowse: () -> Unit, onRefresh: () -> Unit) {
-    var expanded by remember { mutableStateOf(false) }
-    val shape = RoundedCornerShape(14.dp)
-    Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.weight(1f)) {
-            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(shape).background(p.input)
+    val shape = RoundedCornerShape(50)
+    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(title, color = p.text, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
+        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
+            Row(Modifier.widthIn(max = 180.dp).heightIn(min = 36.dp).clip(shape).background(p.panel)
                 .border(1.dp, p.line, shape).clickable(role = Role.Button) { expanded = true }
-                .padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(9.dp),
+                .padding(horizontal = 10.dp), horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Outlined.Folder, null, Modifier.size(19.dp), tint = p.cyan)
+                Icon(Icons.Outlined.Folder, null, Modifier.size(15.dp), tint = p.muted)
                 Text(selected?.name ?: "全部文件夹", Modifier.weight(1f, fill = false), color = p.text,
-                    fontWeight = FontWeight.SemiBold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text((selected?.items ?: library.all).size.toString(), color = p.muted, fontSize = 13.sp)
-                Icon(Icons.Outlined.ExpandMore, "筛选文件夹", Modifier.size(18.dp), tint = p.muted)
+                    fontWeight = FontWeight.Medium, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text((selected?.items ?: library.all).size.toString(), color = p.muted, fontSize = 12.sp)
+                Icon(Icons.Outlined.ExpandMore, "筛选文件夹", Modifier.size(16.dp), tint = p.muted)
             }
         }
-        Spacer(Modifier.width(6.dp))
-        IconButton(onClick = onBrowse) { Icon(Icons.Outlined.FolderOpen, "浏览文件夹", tint = p.muted) }
-        if (busy) Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
-            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = p.cyan)
-        } else IconButton(onClick = onRefresh) { Icon(Icons.Outlined.Refresh, "刷新媒体库", tint = p.muted) }
+        IconButton(onClick = onBrowse, modifier = Modifier.size(40.dp)) { Icon(Icons.Outlined.FolderOpen, "浏览文件夹", tint = p.muted) }
     }
     if (expanded) Picker("筛选文件夹", { expanded = false }) {
         item {

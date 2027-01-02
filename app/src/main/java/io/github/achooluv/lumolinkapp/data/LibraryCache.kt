@@ -32,6 +32,8 @@ internal fun DataOutputStream.writeLibrary(library: MediaLibrary) {
         writeLong(item.size)
         writeUTF(item.contentType)
         writeUTF(item.revision)
+        writeBoolean(item.modifiedAt != null)
+        item.modifiedAt?.let { writeLong(it) }
     }
     writeInt(library.folders.size)
     for (folder in library.folders) {
@@ -43,7 +45,8 @@ internal fun DataOutputStream.writeLibrary(library: MediaLibrary) {
 }
 
 internal fun DataInputStream.readLibrary(): MediaLibrary {
-    val files = List(readInt()) { DavEntry(readUTF(), readUTF(), false, readLong(), readUTF(), revision = readUTF()) }
+    val files = List(readInt()) { DavEntry(readUTF(), readUTF(), false, readLong(), readUTF(), revision = readUTF(),
+        modifiedAt = if (readBoolean()) readLong() else null) }
     val folders = List(readInt()) { MediaFolder(readUTF(), readUTF(), List(readInt()) { files[readInt()] }) }
     return MediaLibrary(files, folders)
 }
@@ -51,7 +54,7 @@ internal fun DataInputStream.readLibrary(): MediaLibrary {
 @OptIn(coil.annotation.ExperimentalCoilApi::class)
 internal class LibraryCache(private val disk: DiskCache?) {
     private val indexIO = Dispatchers.IO.limitedParallelism(1)
-    private val DavServer.indexKey get() = "library-v1|$cacheScope"
+    private val DavServer.indexKey get() = "library-v2|$cacheScope"
 
     suspend fun read(server: DavServer, mountKey: String) = withContext(indexIO) {
         readFile(server.indexKey) { file ->

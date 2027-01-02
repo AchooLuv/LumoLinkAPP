@@ -66,11 +66,17 @@ import kotlin.math.roundToInt
 internal fun VideoViewer(server: DavServer, playback: PlaybackConnection, covers: PreviewCache, autoPictureInPicture: Boolean,
                          back: () -> Unit, inPictureInPicture: Boolean = false) {
     val current by playback.screen.collectAsStateWithLifecycle()
-    val screen = current ?: return
-    val player = screen.player
+    // Keep the outgoing page visible during its transition without keeping playback alive.
+    var outgoingScreen by remember { mutableStateOf(current?.copy(player = null)) }
+    if (current != null) outgoingScreen = current?.copy(player = null)
+    val screen = current ?: outgoingScreen ?: return
+    val player = current?.player
     val context = LocalContext.current
     val activity = context as? MainActivity
-    val status = observePlayback(player, screen.entry.url)
+    val observed = observePlayback(player, screen.entry.url)
+    var outgoingStatus by remember { mutableStateOf(observed) }
+    if (current != null) outgoingStatus = observed
+    val status = if (current == null) outgoingStatus else observed
     val entry = screen.entry
     var fullscreen by rememberSaveable { mutableStateOf(false) }
     var playlistOpen by rememberSaveable { mutableStateOf(false) }
@@ -113,7 +119,7 @@ internal fun VideoViewer(server: DavServer, playback: PlaybackConnection, covers
     val size = status.size
     val canFullscreen = activity != null && entry.isVideo && size.width > 0 && size.height > 0
     val ratio = if (size.width > 0 && size.height > 0) size.width * size.pixelWidthHeightRatio / size.height else null
-    val canOpenPip = activity?.supportsPip == true && canFullscreen && !screen.failed && !status.failed
+    val canOpenPip = current != null && activity?.supportsPip == true && canFullscreen && !screen.failed && !status.failed
     var videoBounds by remember { mutableStateOf<Rect?>(null) }
     DisposableEffect(activity) {
         onDispose { activity?.updatePip(false) }

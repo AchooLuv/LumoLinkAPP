@@ -28,8 +28,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 @Composable
 private fun RowScope.AboutLabel(title: String, subtitle: String) {
     Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
-        Text(title, color = p.text, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
-        Text(subtitle, color = p.muted, fontSize = 13.sp)
+        Text(title, color = p.text, fontWeight = FontWeight.Medium, fontSize = 14.sp)
+        Text(subtitle, color = p.muted, fontSize = 12.sp)
     }
 }
 
@@ -51,16 +51,16 @@ internal fun VersionCard() {
         is AppUpdateState.Offered -> "查看新版本"
         else -> "检查更新"
     }
-    Panel {
+    SettingsGroup {
         Row(Modifier.fillMaxWidth().clickable(enabled = stage != AppUpdateState.Checking, role = Role.Button) {
             visible = true
             if (available == null) updates.check()
-        }.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Outlined.SystemUpdate, null, Modifier.size(21.dp), tint = p.cyan)
+        }.heightIn(min = 62.dp).padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Outlined.SystemUpdate, null, Modifier.size(20.dp), tint = p.accent)
             AboutLabel("应用版本", "v${BuildConfig.VERSION_NAME}")
             Text(label, color = p.cyan, fontSize = 13.sp)
         }
-        if (stage is AppUpdateState.CheckFailed) Text(stage.message, color = p.dangerText, fontSize = 12.sp)
+        if (stage is AppUpdateState.CheckFailed) Text(stage.message, Modifier.padding(horizontal = 14.dp, vertical = 8.dp), color = p.dangerText, fontSize = 12.sp)
         HorizontalDivider(color = p.line)
         Row(Modifier.fillMaxWidth().clickable(role = Role.Button) {
             try {
@@ -68,8 +68,8 @@ internal fun VersionCard() {
             } catch (_: ActivityNotFoundException) {
                 Toast.makeText(context, "没有可打开项目主页的应用", Toast.LENGTH_SHORT).show()
             }
-        }.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(painterResource(R.drawable.ic_github), null, Modifier.size(21.dp), tint = p.cyan)
+        }.heightIn(min = 62.dp).padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(painterResource(R.drawable.ic_github), null, Modifier.size(20.dp), tint = p.accent)
             AboutLabel("项目主页", "GitHub · $REPO")
             Icon(Icons.AutoMirrored.Outlined.OpenInNew, null, Modifier.size(18.dp), tint = p.muted)
         }

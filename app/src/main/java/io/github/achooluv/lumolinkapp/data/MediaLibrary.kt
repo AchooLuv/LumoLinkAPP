@@ -12,6 +12,8 @@ internal fun matchesLibrary(entry: DavEntry, scope: String): Boolean = if (entry
     entry.library?.scope?.let { it == scope } ?: true
 } else if (scope == "image") entry.isImage else entry.isVideo
 data class MediaFolder(val url: String, val name: String, val items: List<DavEntry>)
+
+internal val recentMediaFirst = compareByDescending<DavEntry> { it.modifiedAt }.thenBy { it.name.lowercase() }.thenBy { it.url }
 data class MediaLibrary(val all: List<DavEntry> = emptyList(), val folders: List<MediaFolder> = emptyList()) {
     fun folder(url: String?) = folders.firstOrNull { it.url == url }
 
@@ -52,8 +54,8 @@ private class Index(roots: List<DavEntry>, scope: String) {
         if (root != null) groups.getOrPut(root) { mutableListOf() }.add(file)
     }
 
-    fun snapshot() = MediaLibrary(entries.toList(), groups.map { (root, files) ->
-        MediaFolder(root.url, root.name, files.toList())
+    fun snapshot() = MediaLibrary(entries.sortedWith(recentMediaFirst), groups.map { (root, files) ->
+        MediaFolder(root.url, root.name, files.sortedWith(recentMediaFirst))
     })
 }
 
@@ -76,9 +78,9 @@ private fun MediaLibrary.retainingFailedDirectories(
     for (folder in previous.folders) {
         val name = mountNames[folder.url] ?: continue
         val items = folder.items.filter { it.url in retainedUrls }
-        if (items.isNotEmpty()) groups[folder.url] = MediaFolder(folder.url, name, groups[folder.url]?.items.orEmpty() + items)
+        if (items.isNotEmpty()) groups[folder.url] = MediaFolder(folder.url, name, (groups[folder.url]?.items.orEmpty() + items).sortedWith(recentMediaFirst))
     }
-    return MediaLibrary(all + retained, groups.values.toList())
+    return MediaLibrary((all + retained).sortedWith(recentMediaFirst), groups.values.toList())
 }
 
 private data class Directory(val root: DavEntry, val url: String, val depth: Int)

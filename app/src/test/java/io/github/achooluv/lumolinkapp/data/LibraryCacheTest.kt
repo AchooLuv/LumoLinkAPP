@@ -9,7 +9,7 @@ import org.junit.Test
 
 class LibraryCacheTest {
     private val server = DavServer("a", "Test", "http://example.test/", "alice", "")
-    private val image = DavEntry("照片.jpg", server.baseUrl + "1.jpg", false, 123, "image/jpeg", revision = "r1")
+    private val image = DavEntry("照片.jpg", server.baseUrl + "1.jpg", false, 123, "image/jpeg", revision = "r1", modifiedAt = 123456789L)
     private val folder = DavEntry("照片", server.baseUrl + "photos/", true, 0, "", LibrarySettings("image", 2))
 
     @Test fun keysSeparateProfilesUsersAndFileRevisions() {

@@ -26,6 +26,9 @@ import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
 import java.util.concurrent.TimeUnit
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
+import java.time.format.DateTimeParseException
 import kotlin.coroutines.resumeWithException
 import kotlin.coroutines.resume
 
@@ -42,7 +45,7 @@ internal data class DavListing(val entries: List<DavEntry>, val library: Library
                                val supportsRegistration: Boolean = false)
 
 data class DavEntry(val name: String, val url: String, val directory: Boolean, val size: Long, val contentType: String,
-                    val library: LibrarySettings? = null, val revision: String = "") {
+                    val library: LibrarySettings? = null, val revision: String = "", val modifiedAt: Long? = null) {
     private val extension = if (directory) "" else name.substringAfterLast('.', "").lowercase()
     val isImage = !directory && (contentType.startsWith("image/") || extension in imageExtensions)
     val isVideo = !directory && (contentType.startsWith("video/") || extension in videoExtensions)
@@ -216,7 +219,7 @@ class WebDav(private val http: OkHttpClient = OkHttpClient.Builder()
                             val url = if (isDirectory && !resolved.encodedPath.endsWith('/'))
                                 resolved.newBuilder().addPathSegment("").build() else resolved
                             results += DavEntry(entryName, url.toString(), isDirectory, size, contentType.trim().lowercase(),
-                                library, etag.trim().ifEmpty { modified.trim() })
+                                library, etag.trim().ifEmpty { modified.trim() }, parseModifiedAt(modified))
                         }
                     }
                 }
@@ -227,6 +230,10 @@ class WebDav(private val http: OkHttpClient = OkHttpClient.Builder()
             .sortedWith(compareBy<DavEntry> { !it.directory }.thenBy { it.name.lowercase() }), currentLibrary)
     }
 }
+
+internal fun parseModifiedAt(value: String): Long? = try {
+    if (value.isBlank()) null else ZonedDateTime.parse(value.trim(), DateTimeFormatter.RFC_1123_DATE_TIME).toInstant().toEpochMilli()
+} catch (_: DateTimeParseException) { null }
 
 internal fun fitPreview(width: Int, height: Int, maxEdge: Int = 2048): Pair<Int, Int> {
     val longest = maxOf(width, height)

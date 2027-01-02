@@ -40,7 +40,7 @@ class DavEntryTest {
         }) { images, foundVideos -> snapshots += images to foundVideos }
         assertEquals(0, skipped)
         val (images, foundVideos) = snapshots.last()
-        assertEquals(listOf(photo.url, nestedPhoto.url), images.all.map { it.url })
+        assertEquals(setOf(photo.url, nestedPhoto.url), images.all.map { it.url }.toSet())
         assertEquals(listOf(video.url), foundVideos.all.map { it.url })
         assertEquals(listOf(photos.url), images.folders.map { it.url })
         assertEquals(listOf(videos.url), foundVideos.folders.map { it.url })

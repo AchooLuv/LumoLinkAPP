@@ -57,7 +57,7 @@ internal class PreviewCache(context: Context) {
 internal fun Library(server: DavServer, entries: List<DavEntry>, pictures: Boolean, busy: Boolean,
                      grid: LazyStaggeredGridState, previews: PreviewCache, open: (DavEntry) -> Unit) {
     if (entries.isEmpty()) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Box(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), contentAlignment = Alignment.Center) {
             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Icon(if (pictures) Icons.Outlined.PhotoLibrary else Icons.Outlined.Movie,
                     null, Modifier.size(48.dp), tint = p.hint)
@@ -160,7 +160,7 @@ fun Folders(s: AppState, model: AppViewModel) {
                 CircularProgressIndicator(color = p.cyan, strokeWidth = 2.dp)
             }
         } else if (s.entries.isEmpty() && s.message == null) Text("文件夹为空", Modifier.padding(20.dp), color = p.muted)
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 16.dp),
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = PageInset),
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(s.entries, key = { it.url }) { entry ->
                 Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(p.card)

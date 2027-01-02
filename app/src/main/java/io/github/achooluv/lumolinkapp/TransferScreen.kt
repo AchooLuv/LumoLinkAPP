@@ -50,22 +50,6 @@ import java.text.DateFormat
 import java.util.Date
 
 @Composable
-internal fun TransferEntry(onOpen: () -> Unit) {
-    val shape = RoundedCornerShape(14.dp)
-    Surface(Modifier.fillMaxWidth(), shape = shape, color = p.card, border = BorderStroke(1.dp, p.line)) {
-        Row(Modifier.clickable(role = Role.Button, onClick = onOpen).padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            TransferGlyph(Icons.Outlined.SwapHoriz)
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text("文件互传", color = p.text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                Text("发送文件和剪贴板，查看传输记录", color = p.muted, fontSize = 12.sp)
-            }
-            Icon(Icons.Outlined.ChevronRight, null, Modifier.size(20.dp), tint = p.muted)
-        }
-    }
-}
-
-@Composable
 private fun TransferGlyph(icon: ImageVector) {
     Box(Modifier.size(36.dp).clip(RoundedCornerShape(10.dp)).spectrum(p, soft = true), contentAlignment = Alignment.Center) {
         Icon(icon, null, Modifier.size(20.dp), tint = p.cyan)
@@ -161,7 +145,7 @@ internal fun TransferScreen(
         return
     }
     BackHandler(onBack = close)
-    Column(Modifier.fillMaxSize().padding(horizontal = 18.dp)) {
+    Column(Modifier.fillMaxSize().padding(horizontal = PageInset)) {
         Row(Modifier.fillMaxWidth().heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = close) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "返回", tint = p.text) }
             Text("文件互传", color = p.text, fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
